@@ -7,8 +7,10 @@
 // deletes the oldest finished Run) and delegates physical deletion to the
 // injected SG-16 provider seam — T-W4.4-02's tombstone-writing
 // FileRunStore.Delete, which physically deletes what it confirms.
-// NeedsReview and unfinished Runs are never selected. The same sources
-// run under dotnet and Unity Mono.
+// NeedsReview and unfinished Runs are never selected — T-W4.4-03 adds
+// the terminal-fold-without-end-marker residue (a crash between a
+// cancelling decision record and run_finished) to the unfinished set.
+// The same sources run under dotnet and Unity Mono.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -146,8 +148,10 @@ namespace OpWeave.Core.Tests
 
         private string RunDir(string runId) => Path.Combine(_root, "Runs", runId);
 
-        private static JournalRecord Record(long seq, JournalRecordType type, string dataJson) =>
-            new JournalRecord(seq, Ts, Session, type, null, null, Json(dataJson));
+        private static JournalRecord Record(
+            long seq, JournalRecordType type, string dataJson,
+            int? step = null, int? attempt = null) =>
+            new JournalRecord(seq, Ts, Session, type, step, attempt, Json(dataJson));
 
         // A Run journaled to a terminal state: RunAccepted (seq 1) →
         // run_started → run_finished{state}.
@@ -180,6 +184,66 @@ namespace OpWeave.Core.Tests
         private void CreateQueued(FileRunStore store, string runId)
         {
             Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok, "CreateRun failed for " + runId);
+        }
+
+        // T-W4.4-03 fixtures: a journal that ends at a cancellation
+        // decision record — exactly what a crash between the decision
+        // and the terminal run_finished leaves on disk. The fold
+        // already reports terminal Cancelled while RunSnapshot.Ended
+        // stays false, so the Run is unfinished under SPEC §F8.
+        // approval_rejected is journaled only before run_started, on an
+        // AwaitingApproval Run.
+        private void CreateUnendedApprovalRejected(FileRunStore store, string runId)
+        {
+            Assert.IsTrue(
+                store.CreateRun(runId, Plan(approvalCount: 1), Doc()).Ok,
+                "CreateRun failed for " + runId);
+            Assert.IsTrue(
+                store.Append(runId, Record(2, JournalRecordType.ApprovalRejected,
+                        "{\"approver\":\"h\",\"reason\":\"denied\"}"),
+                    Durability.Flushed).Ok,
+                "approval_rejected append failed for " + runId);
+        }
+
+        // The started-Run counterpart: run_started, step_started,
+        // step_needs_review, review_resolved{abort} — and no
+        // run_finished.
+        private void CreateUnendedReviewAborted(FileRunStore store, string runId)
+        {
+            Assert.IsTrue(
+                store.CreateRun(runId, Plan(), Doc()).Ok,
+                "CreateRun failed for " + runId);
+            Assert.IsTrue(
+                store.Append(runId, Record(2, JournalRecordType.RunStarted, "{}"),
+                    Durability.Flushed).Ok,
+                "run_started append failed for " + runId);
+            Assert.IsTrue(
+                store.Append(runId, Record(3, JournalRecordType.StepStarted, "{}",
+                        step: 0, attempt: 1),
+                    Durability.Flushed).Ok,
+                "step_started append failed for " + runId);
+            Assert.IsTrue(
+                store.Append(runId, Record(4, JournalRecordType.StepNeedsReview,
+                        "{}", step: 0),
+                    Durability.Flushed).Ok,
+                "step_needs_review append failed for " + runId);
+            Assert.IsTrue(
+                store.Append(runId, Record(5, JournalRecordType.ReviewResolved,
+                        "{\"decision\":\"abort\"}"),
+                    Durability.Flushed).Ok,
+                "review_resolved append failed for " + runId);
+        }
+
+        // Fixture proof the built journal is the T-W4.4-03 residue:
+        // terminal folded state without the end marker.
+        private static void AssertUnendedCancelled(FileRunStore store, string runId)
+        {
+            var boundary = store.Load(runId);
+            Assert.IsTrue(boundary.Ok, "the residue still loads: " + runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.Value!.State,
+                "the journaled decision already folds terminal Cancelled");
+            Assert.IsFalse(boundary.Value!.Ended,
+                "run_finished never landed — the Run is unfinished (SPEC §F8)");
         }
 
         // The physical half of the SG-16 deletion, stubbed without the
@@ -599,6 +663,110 @@ namespace OpWeave.Core.Tests
                 new[] { RunId(1) }, applied.Value!.Candidates,
                 "only the oldest of the three finished Runs; NeedsReview is not a candidate");
             Assert.AreEqual(RunState.NeedsReview, StatesByRun(store)[tampered]);
+        }
+
+        // ── Unfinished Runs behind a terminal fold (T-W4.4-03) ────────────
+
+        // SPEC §F8: a Run is finished only when its journal folded the
+        // terminal run_finished record (RunSnapshot.Ended) AND its state
+        // is terminal. A crash between the approval_rejected decision and
+        // run_finished leaves a journal folding Cancelled without the end
+        // marker — an unfinished Run the count bound must never select.
+        [Test]
+        public void UnendedApprovalRejectedRun_SurvivesTheCountBound()
+        {
+            var store = Store();
+            var unended = RunId(1);
+            CreateUnendedApprovalRejected(store, unended);
+            CreateFinished(store, RunId(2));
+            CreateFinished(store, RunId(3));
+            AssertUnendedCancelled(store, unended);
+
+            var retention = new RunRetention(
+                store, store.MeasureRunBytes, store.Delete);
+            var applied = retention.Apply(new RunRetentionLimits(
+                MaxFinishedRuns: 1, MaxFinishedBytes: long.MaxValue));
+
+            Assert.IsTrue(applied.Ok, "the pass must succeed");
+            var outcome = applied.Value!;
+            CollectionAssert.AreEqual(
+                new[] { RunId(2) }, outcome.Candidates,
+                "only the oldest finished Run is selected — the unfinished " +
+                    "one is never a candidate");
+            CollectionAssert.AreEqual(new[] { RunId(2) }, outcome.Deleted);
+            Assert.IsTrue(Directory.Exists(RunDir(unended)),
+                "the unended cancelled Run survives the sweep");
+            Assert.IsFalse(Directory.Exists(RunDir(RunId(2))),
+                "the selected finished Run was deleted");
+            AssertUnendedCancelled(store, unended);
+            var states = StatesByRun(store);
+            Assert.AreEqual(2, states.Count);
+            Assert.AreEqual(RunState.Cancelled, states[unended]);
+            Assert.AreEqual(RunState.Succeeded, states[RunId(3)]);
+        }
+
+        // The size-bound half of the same residue — the review_resolved
+        // {abort} decision variant, journaled only on a started Run.
+        [Test]
+        public void UnendedReviewAbortedRun_SurvivesTheSizeBound()
+        {
+            var store = Store();
+            var unended = RunId(1);
+            CreateUnendedReviewAborted(store, unended);
+            CreateFinished(store, RunId(2));
+            CreateFinished(store, RunId(3));
+            AssertUnendedCancelled(store, unended);
+            long size3 = store.MeasureRunBytes(RunId(3)).Value;
+            Assert.Greater(size3, 0, "fixture: the Run directory is measured");
+
+            var retention = new RunRetention(
+                store, store.MeasureRunBytes, store.Delete);
+            var applied = retention.Apply(new RunRetentionLimits(
+                MaxFinishedRuns: 50, MaxFinishedBytes: size3));
+
+            Assert.IsTrue(applied.Ok);
+            var outcome = applied.Value!;
+            CollectionAssert.AreEqual(
+                new[] { RunId(2) }, outcome.Candidates,
+                "a cap only the newest finished Run fits selects the other " +
+                    "finished Run — never the unfinished one");
+            CollectionAssert.AreEqual(new[] { RunId(2) }, outcome.Deleted);
+            Assert.IsTrue(Directory.Exists(RunDir(unended)),
+                "the unended cancelled Run survives the sweep");
+            Assert.IsFalse(Directory.Exists(RunDir(RunId(2))));
+            AssertUnendedCancelled(store, unended);
+        }
+
+        // The other half of the predicate: an ended cancelled Run — the
+        // decision AND the terminal record both journaled — is deleted
+        // exactly as before; the end marker must not over-block.
+        [Test]
+        public void EndedCancelledRun_IsStillDeletedWhenOverTheLimit()
+        {
+            var store = Store();
+            var cancelled = RunId(1);
+            CreateFinished(store, cancelled, "cancelled");
+            CreateFinished(store, RunId(2));
+            CreateFinished(store, RunId(3));
+
+            var retention = new RunRetention(
+                store, store.MeasureRunBytes, store.Delete);
+            var applied = retention.Apply(new RunRetentionLimits(
+                MaxFinishedRuns: 2, MaxFinishedBytes: long.MaxValue));
+
+            Assert.IsTrue(applied.Ok);
+            var outcome = applied.Value!;
+            CollectionAssert.AreEqual(
+                new[] { cancelled }, outcome.Candidates,
+                "the oldest finished Run is selected — cancelled or not");
+            CollectionAssert.AreEqual(new[] { cancelled }, outcome.Deleted);
+            Assert.IsFalse(Directory.Exists(RunDir(cancelled)),
+                "the ended cancelled Run is deleted like every finished Run");
+            var load = store.Load(cancelled);
+            Assert.IsFalse(load.Ok);
+            Assert.IsTrue(
+                load.Diagnostics.Any(d => d.Code == "OW-STORE-003"),
+                "the deleted Run answers the tombstone verdict");
         }
 
         // ── Settings conversion ───────────────────────────────────────────

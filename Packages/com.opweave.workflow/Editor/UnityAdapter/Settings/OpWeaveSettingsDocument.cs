@@ -3,8 +3,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using OpWeave.Core;
+using OpWeave.Core.Persistence;
 
 namespace OpWeave.UnityAdapter
 {
@@ -475,13 +477,16 @@ namespace OpWeave.UnityAdapter
     /// <para>
     /// Saving also refuses — without touching the file — when the on-disk content
     /// changed between load and save, and writes atomically through a temporary
-    /// file so a failed write never truncates the settings file. A transient
-    /// external hold on the file or its replacement — an indexer or virus
-    /// scanner briefly holding one open — is retried within a bounded budget
-    /// before the write is reported <see cref="SettingsSaveStatus.WriteFailed"/>;
-    /// a hold that releases into changed, vanished or newly present content is
-    /// refused as <see cref="SettingsSaveStatus.ChangedExternally"/>, never
-    /// overwritten.
+    /// file so a failed write never truncates the settings file. The publish
+    /// follows the T-W1.7-10 ordered sequence — write temp → file fsync →
+    /// atomic replace/move → directory-entry fsync — so the committed name's
+    /// directory entry is durable when the save returns, the same correction
+    /// lock.json received. A transient external hold on the file or its
+    /// replacement — an indexer or virus scanner briefly holding one open —
+    /// is retried within a bounded budget before the write is reported
+    /// <see cref="SettingsSaveStatus.WriteFailed"/>; a hold that releases into
+    /// changed, vanished or newly present content is refused as
+    /// <see cref="SettingsSaveStatus.ChangedExternally"/>, never overwritten.
     /// </para>
     /// </remarks>
     public sealed class OpWeaveSettingsDocument
@@ -494,6 +499,11 @@ namespace OpWeave.UnityAdapter
             "debugLogging", "tickBudgetMs", "retainRuns", "retainMegabytes",
             "approvalTimeoutMinutes",
         });
+
+        // UTF-8 without BOM — the exact encoding File.WriteAllText used for
+        // the temporary replacement; the durable temp write keeps it
+        // byte-identical.
+        private static readonly UTF8Encoding s_utf8 = new UTF8Encoding(false);
 
         // The bounded retry the save's write step runs on a transient external
         // hold of the file or its temporary replacement (Issue #151: an
@@ -1771,6 +1781,7 @@ namespace OpWeave.UnityAdapter
             }
             _working["version"] = OpWeaveSettings.CurrentVersion;
             var text = _working.ToString(Newtonsoft.Json.Formatting.Indented);
+            var bytes = s_utf8.GetBytes(text);
 
             var directory = Path.GetDirectoryName(FilePath);
             var tempPath = FilePath + ".tmp";
@@ -1778,16 +1789,16 @@ namespace OpWeave.UnityAdapter
             {
                 if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 {
-                    Directory.CreateDirectory(directory);
+                    CreateDirectoryDurable(directory);
                 }
-                // Every write attempt rewrites the temporary replacement and
-                // re-proves the destination is still the loaded content, then
-                // replaces or moves atomically: a transient external hold is
-                // retried within the bounded budget, a hold that releases into
-                // changed or vanished content is refused rather than
-                // overwritten, and after an ERROR_UNABLE_TO_REMOVE_REPLACED
-                // (1175) the next attempt provably publishes fresh replacement
-                // bytes.
+                // Every write attempt rewrites and re-fsyncs the temporary
+                // replacement and re-proves the destination is still the
+                // loaded content, then replaces or moves atomically: a
+                // transient external hold is retried within the bounded
+                // budget, a hold that releases into changed or vanished
+                // content is refused rather than overwritten, and after an
+                // ERROR_UNABLE_TO_REMOVE_REPLACED (1175) the next attempt
+                // provably publishes fresh replacement bytes.
                 long firstFailureAt = -1;
                 var nextDelay = SaveWriteRetryFirstDelayMilliseconds;
                 for (var attempt = 1; ; attempt++)
@@ -1799,7 +1810,7 @@ namespace OpWeave.UnityAdapter
                             TryDeleteFile(tempPath);
                             return OpWeaveSettingsSaveOutcome.ChangedExternally();
                         }
-                        File.WriteAllText(tempPath, text);
+                        WriteTempDurable(tempPath, bytes);
                         var targetExists = File.Exists(FilePath);
                         var simulated =
                             SaveWriteStepProbe?.Invoke(tempPath, FilePath, targetExists);
@@ -1849,6 +1860,34 @@ namespace OpWeave.UnityAdapter
                             : OpWeaveSettingsSaveOutcome.ChangedExternally();
                     }
                 }
+
+                // The atomic publish landed: the file provably holds the saved
+                // text, so the document reflects it from here on even if the
+                // trailing directory-entry proof fails — a second Save then
+                // re-runs the same write instead of refusing its own content
+                // as an external change.
+                _originalText = text;
+                _readState = FileReadState.Read;
+                SourceWasV1 = false;
+                _v1ReviewPendingElements.Clear();
+                _v1WhitelistKept = false;
+                _discoveryModeEdited = false;
+                _pendingStringListDrafts.Clear();
+                _original = (JObject)_working.DeepClone();
+
+                // The ordered publish's tail: the committed name's directory
+                // entry is proven durable before the save may report durable —
+                // the same T-W1.7-10 correction lock.json received. The sync
+                // runs outside the write-step retry: a sync failure after the
+                // publish landed is an unproven entry, not a transient hold,
+                // and surfaces as WriteFailed — fail-closed honest, never a
+                // durable claim.
+                var publishedDirectory =
+                    Path.GetDirectoryName(Path.GetFullPath(FilePath));
+                if (publishedDirectory is not null)
+                {
+                    SyncDirectoryEntry(publishedDirectory);
+                }
             }
             catch (Exception ex) when (
                 ex is IOException || ex is UnauthorizedAccessException ||
@@ -1859,17 +1898,6 @@ namespace OpWeave.UnityAdapter
                 return OpWeaveSettingsSaveOutcome.WriteFailure(ex.GetType().Name);
             }
 
-            // The document now reflects the file it just wrote: a second Save on
-            // the same document re-checks against the new content instead of
-            // refusing as externally changed.
-            _originalText = text;
-            _readState = FileReadState.Read;
-            SourceWasV1 = false;
-            _v1ReviewPendingElements.Clear();
-            _v1WhitelistKept = false;
-            _discoveryModeEdited = false;
-            _pendingStringListDrafts.Clear();
-            _original = (JObject)_working.DeepClone();
             return OpWeaveSettingsSaveOutcome.Saved(OpWeaveSettingsLoader.Parse(text));
         }
 
@@ -1888,6 +1916,18 @@ namespace OpWeave.UnityAdapter
             () => s_saveRetryStopwatch.ElapsedMilliseconds;
         internal Action<int> SaveRetrySleep { get; set; } =
             System.Threading.Thread.Sleep;
+
+        // Internal test seams for the durable publish — the same convention
+        // as FileRunStore.DirectorySyncStep / JsonSaveCoordinator.
+        // FlushToDiskForTesting: SaveTempFlushStep replaces the real
+        // stream.Flush(flushToDisk: true) on the temporary replacement and
+        // SaveDirectorySyncStep replaces the real DurableRename.SyncDirectory
+        // call, so tests record the ordered write → fsync → publish →
+        // directory-sync sequence and inject a failure at each step
+        // deterministically; a conforming seam forwards to the real
+        // implementation. Production callers leave them null.
+        internal Action<FileStream>? SaveTempFlushStep { get; set; }
+        internal Action<string>? SaveDirectorySyncStep { get; set; }
 
         /// <summary>
         /// The exact file text a <see cref="Save"/> of a missing file writes —
@@ -2116,6 +2156,79 @@ namespace OpWeave.UnityAdapter
                 ex is System.Security.SecurityException || ex is NotSupportedException)
             {
             }
+        }
+
+        // The temporary replacement's bytes are flushed to disk — Flush(true),
+        // FlushFileBuffers/fsync under the hood — before the atomic publish
+        // names them, so a crash can never expose an unwritten replacement
+        // under the settings name. Every retry attempt rewrites and re-fsyncs
+        // it, keeping the next attempt provably fresh.
+        private void WriteTempDurable(string tempPath, byte[] bytes)
+        {
+            using (var stream = new FileStream(
+                tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                if (SaveTempFlushStep is { } flush)
+                {
+                    flush(stream);
+                }
+                else
+                {
+                    stream.Flush(flushToDisk: true);
+                }
+            }
+        }
+
+        // One directory-entry fsync, routed through the test seam — the
+        // DurableRename.SyncDirectory the ordered publish ends on.
+        private void SyncDirectoryEntry(string directoryPath)
+        {
+            if (SaveDirectorySyncStep is { } sync)
+            {
+                sync(directoryPath);
+                return;
+            }
+            DurableRename.SyncDirectory(directoryPath);
+        }
+
+        // The directory the settings file lands in, materialized with every
+        // newly created ancestor's entry synced inside its parent — the
+        // FileRunStore ancestor protocol — so a crash cannot lose a chain
+        // link the committed name hangs from. The missing chain is collected
+        // before the create: an ancestor that already existed has a durable
+        // entry already and nothing to sync.
+        private void CreateDirectoryDurable(string directory)
+        {
+            var createdAncestors = MissingDirectories(directory);
+            Directory.CreateDirectory(directory);
+            foreach (var dir in createdAncestors)
+            {
+                var parent = Path.GetDirectoryName(dir);
+                if (parent is null)
+                {
+                    break;
+                }
+                SyncDirectoryEntry(parent);
+            }
+        }
+
+        // Every directory on the ancestor chain that does not exist yet —
+        // itself first, then each missing parent up to the first pre-existing
+        // ancestor — the set Directory.CreateDirectory materializes. The walk
+        // runs on the full path so a relative root cannot end the chain at a
+        // parent-less fragment instead of the current directory. The same walk
+        // FileRunStore.MissingDirectories makes.
+        private static List<string> MissingDirectories(string path)
+        {
+            var missing = new List<string>();
+            for (var dir = Path.GetFullPath(path);
+                 dir is not null && !Directory.Exists(dir);
+                 dir = Path.GetDirectoryName(dir))
+            {
+                missing.Add(dir);
+            }
+            return missing;
         }
 
         // The transient write failures the bounded retry absorbs: a sharing

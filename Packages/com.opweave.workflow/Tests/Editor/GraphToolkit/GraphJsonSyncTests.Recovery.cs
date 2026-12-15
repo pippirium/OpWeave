@@ -6,6 +6,7 @@ using System.IO;
 using NUnit.Framework;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using UnityEditor;
 using UnityEngine;
@@ -45,12 +46,12 @@ namespace OpWeave.UnityAdapter.Tests
                     resolved, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(exported.Value!))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(exported.Value!))).Ok);
 
                 var result = GraphJsonSync.Save(graph, _ =>
                 {
                     Assert.Fail("a reconciled intent must not prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreEqual(GraphJsonSyncOutcome.Saved, result.Outcome);
@@ -86,13 +87,13 @@ namespace OpWeave.UnityAdapter.Tests
                     resolved, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(baselineBytes),
                     JsonSaveCoordinator.Sha256Hex(published),
-                    GraphJsonFile.GuiOwnedHash(outputDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(outputDoc))).Ok);
 
                 var prompts = 0;
                 var first = GraphJsonSync.Save(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.Cancelled, first.Outcome);
                 Assert.AreEqual(1, prompts);
@@ -111,7 +112,7 @@ namespace OpWeave.UnityAdapter.Tests
                         outputDoc.Canonical.WorkflowHash,
                         check.Document!.Canonical.WorkflowHash,
                         "the prompt presents the published revision");
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.Reloaded, retry.Outcome);
                 Assert.AreEqual(2, prompts);
@@ -156,7 +157,7 @@ namespace OpWeave.UnityAdapter.Tests
                     var result = GraphJsonSync.Save(graph, _ =>
                     {
                         Assert.Fail("an unreadable intent must not prompt");
-                        return GraphJsonSyncChoice.Cancel;
+                        return DocumentSyncChoice.Cancel;
                     });
                     Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, result.Outcome,
                         "a save that must publish is refused past an unreadable record");
@@ -165,7 +166,7 @@ namespace OpWeave.UnityAdapter.Tests
                         "the refused save writes nothing");
                     // The next save is refused again — the warning fires
                     // once, the record is never touched.
-                    var again = GraphJsonSync.Save(graph, _ => GraphJsonSyncChoice.Cancel);
+                    var again = GraphJsonSync.Save(graph, _ => DocumentSyncChoice.Cancel);
                     Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, again.Outcome);
                 }
                 finally
@@ -201,7 +202,7 @@ namespace OpWeave.UnityAdapter.Tests
                     JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(diskDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(diskDoc))).Ok);
                 var intentPath = coordinator.IntentPathFor(guid);
                 if (File.Exists(intentPath))
                 {
@@ -213,7 +214,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var result = GraphJsonSync.Save(graph, _ =>
                 {
                     Assert.Fail("a foreign intent must not prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, result.Outcome);
@@ -240,14 +241,14 @@ namespace OpWeave.UnityAdapter.Tests
                     outsidePath, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(diskDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(diskDoc))).Ok);
                 var intentPath = coordinator.IntentPathFor(guid);
                 var record = File.ReadAllBytes(intentPath);
 
                 var result = GraphJsonSync.Save(graph, _ =>
                 {
                     Assert.Fail("an outside-project intent must not prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, result.Outcome);
@@ -265,7 +266,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var refused = GraphJsonSync.Save(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.Refused, refused.Outcome);
                 Assert.AreEqual(0, prompts,
@@ -297,14 +298,14 @@ namespace OpWeave.UnityAdapter.Tests
                     other, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(diskDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(diskDoc))).Ok);
                 var intentPath = coordinator.IntentPathFor(guid);
                 var record = File.ReadAllBytes(intentPath);
 
                 var result = GraphJsonSync.Save(graph, _ =>
                 {
                     Assert.Fail("a path-mismatch intent must not prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, result.Outcome);
@@ -329,7 +330,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var refused = GraphJsonSync.Save(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.Refused, refused.Outcome);
                 Assert.AreEqual(0, prompts,
@@ -368,7 +369,7 @@ namespace OpWeave.UnityAdapter.Tests
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(
                         JsonSaveCoordinator.Utf8Bytes("the output that never landed")),
-                    GraphJsonFile.GuiOwnedHash(diskDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(diskDoc))).Ok);
 
                 // After each re-read under the held lock, an uncoordinated
                 // writer replaces the record once — with a published
@@ -397,7 +398,7 @@ namespace OpWeave.UnityAdapter.Tests
                     var result = GraphJsonSync.Save(graph, _ =>
                     {
                         prompts++;
-                        return GraphJsonSyncChoice.Cancel;
+                        return DocumentSyncChoice.Cancel;
                     });
 
                     Assert.AreEqual(GraphJsonSyncOutcome.Cancelled, result.Outcome,
@@ -451,14 +452,14 @@ namespace OpWeave.UnityAdapter.Tests
                     sibling.ResolvedPath!, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(diskDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(diskDoc))).Ok);
                 var record = File.ReadAllBytes(intentPath);
 
                 var prompts = 0;
                 var result = GraphJsonSync.Save(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreNotEqual(GraphJsonSyncOutcome.Saved, result.Outcome,
@@ -501,7 +502,7 @@ namespace OpWeave.UnityAdapter.Tests
                     resolved, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(bytes),
                     JsonSaveCoordinator.Sha256Hex(bytes),
-                    GraphJsonFile.GuiOwnedHash(exported.Value!))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(exported.Value!))).Ok);
 
                 GraphJsonSync.PersistFault = _ =>
                     throw new InvalidOperationException("injected persist failure");
@@ -510,7 +511,7 @@ namespace OpWeave.UnityAdapter.Tests
                     var first = GraphJsonSync.Save(graph, _ =>
                     {
                         Assert.Fail("a reconciled intent must not prompt");
-                        return GraphJsonSyncChoice.Cancel;
+                        return DocumentSyncChoice.Cancel;
                     });
                     Assert.AreEqual(GraphJsonSyncOutcome.PersistPending, first.Outcome,
                         "an unproven persist reports pending, never Saved");
@@ -525,7 +526,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var second = GraphJsonSync.Save(graph, _ =>
                 {
                     Assert.Fail("a repeated reconcile must not prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreEqual(GraphJsonSyncOutcome.Saved, second.Outcome,
@@ -561,10 +562,10 @@ namespace OpWeave.UnityAdapter.Tests
                     resolved, guid, JsonSaveCoordinator.IntentKindUpdate,
                     JsonSaveCoordinator.Sha256Hex(baselineBytes),
                     JsonSaveCoordinator.Sha256Hex(outputBytes),
-                    GraphJsonFile.GuiOwnedHash(outputDoc))).Ok);
+                    WorkflowDocumentFile.GuiOwnedHash(outputDoc))).Ok);
 
                 var result = GraphJsonSync.Save(graph, _ =>
-                    GraphJsonSyncChoice.OverwriteJson);
+                    DocumentSyncChoice.OverwriteJson);
 
                 Assert.AreEqual(GraphJsonSyncOutcome.Overwritten, result.Outcome);
                 Assert.IsTrue(File.Exists(path));
@@ -575,6 +576,67 @@ namespace OpWeave.UnityAdapter.Tests
                     "the recovery overwrite supersedes the record");
                 AssertSynced(graph, path,
                     WorkflowSerializer.Read(File.ReadAllText(path)).Value!);
+            });
+        }
+
+        // T-W5.3-19 durability-unproven: the publish landed but its
+        // directory entry was never proven durable — the write reports
+        // pending, the intent record stands, and the next save's
+        // recovery reconciles the already-applied output: no prompt, no
+        // rewrite, no duplicate publication (SPEC §H7 item 3).
+        [Test]
+        public void Intent_DirectorySyncFailure_PendingIntentReconcilesNextSave()
+        {
+            WithGraph(graph =>
+            {
+                var path = JsonPath("dirsync-pending.opweave.json");
+                ImportAndLink(graph, path);
+                Assert.IsTrue(GraphJsonConverter.Import(
+                    graph,
+                    FixtureSync.Replace(
+                        "\"name\": \"Alpha\"", "\"name\": \"Pending\"")).Ok);
+                var coordinator = TestCoordinator();
+                var guid = AssetDatabase.AssetPathToGUID(TempPath);
+                var intentPath = coordinator.IntentPathFor(guid);
+
+                // The publish lands but the directory entry's durability
+                // is never proven — the write reports pending and the
+                // intent stands for the next entry's recovery.
+                WorkflowDocumentFile.DirectorySyncProbe = _ =>
+                    throw new IOException("simulated directory sync failure");
+                GraphJsonSyncResult pending;
+                try
+                {
+                    pending = GraphJsonSync.Save(graph, _ =>
+                    {
+                        Assert.Fail("an unproven publish must not prompt");
+                        return DocumentSyncChoice.Cancel;
+                    });
+                }
+                finally
+                {
+                    WorkflowDocumentFile.DirectorySyncProbe = null;
+                }
+                Assert.AreEqual(
+                    GraphJsonSyncOutcome.PersistPending, pending.Outcome);
+                Assert.IsTrue(File.Exists(intentPath),
+                    "the pending intent stands");
+                var published = File.ReadAllBytes(path);
+
+                // The next operation reconciles the already-applied
+                // output — no write, no prompt, the intent clears.
+                var prompts = 0;
+                var reconciled = GraphJsonSync.Save(graph, _ =>
+                {
+                    prompts++;
+                    return DocumentSyncChoice.Cancel;
+                });
+                Assert.AreEqual(GraphJsonSyncOutcome.Saved, reconciled.Outcome);
+                Assert.AreEqual(0, prompts);
+                CollectionAssert.AreEqual(
+                    published, File.ReadAllBytes(path),
+                    "reconcile never duplicates the write");
+                Assert.IsFalse(File.Exists(intentPath));
             });
         }
     }

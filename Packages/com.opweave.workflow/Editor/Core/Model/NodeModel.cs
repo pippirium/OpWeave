@@ -24,7 +24,9 @@ namespace OpWeave.Core.Model
             int version,
             IReadOnlyDictionary<string, JsonValue> parameters,
             string? label,
-            NodePolicy? policy)
+            NodePolicy? policy,
+            MemberPresence parametersPresence,
+            MemberPresence labelPresence)
         {
             Id = id;
             Operation = operation;
@@ -32,6 +34,8 @@ namespace OpWeave.Core.Model
             Parameters = parameters;
             Label = label;
             Policy = policy;
+            ParametersPresence = parametersPresence;
+            LabelPresence = labelPresence;
         }
 
         public string Id { get; }
@@ -42,5 +46,19 @@ namespace OpWeave.Core.Model
         public IReadOnlyDictionary<string, JsonValue> Parameters { get; }
         public string? Label { get; }
         public NodePolicy? Policy { get; }
+
+        /// <summary>
+        /// The lexical presence state of the <c>parameters</c> member itself
+        /// (SPEC §A2, OD-08): absent, explicit null or present — an empty
+        /// <c>{}</c> counts as present. Persistence fidelity only; the
+        /// canonical form still normalizes every state to the same object.
+        /// </summary>
+        internal MemberPresence ParametersPresence { get; }
+
+        /// <summary>
+        /// The lexical presence state of the <c>label</c> member (SPEC §A2,
+        /// OD-08): absent, explicit null or a present string.
+        /// </summary>
+        internal MemberPresence LabelPresence { get; }
     }
 }

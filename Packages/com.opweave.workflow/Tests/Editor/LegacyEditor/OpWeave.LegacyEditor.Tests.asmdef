@@ -1,0 +1,32 @@
+{
+    "name": "OpWeave.LegacyEditor.Tests",
+    "rootNamespace": "OpWeave.LegacyEditor.Tests",
+    "references": [
+        "OpWeave.Core",
+        "OpWeave.DocumentServices",
+        "OpWeave.LegacyEditor",
+        "OpWeave.Operations",
+        "OpWeave.UnityAdapter",
+        "OpWeave.UnityAdapter.Tests",
+        "OpWeave.Viewer",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll",
+        "Newtonsoft.Json.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "!UNITY_6000_5_OR_NEWER",
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

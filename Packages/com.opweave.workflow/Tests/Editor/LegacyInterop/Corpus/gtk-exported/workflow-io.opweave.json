@@ -1,0 +1,103 @@
+{
+  "schemaVersion": "1.0",
+  "id": "interop.workflow.io",
+  "inputs": [
+    {
+      "id": "scene",
+      "type": "unity.SceneRef",
+      "required": true,
+      "description": "target scene"
+    },
+    {
+      "id": "count",
+      "type": "core.String",
+      "required": false,
+      "default": "3"
+    }
+  ],
+  "outputs": [
+    {
+      "id": "done",
+      "from": {
+        "node": "beta",
+        "port": "done"
+      },
+      "description": "completion"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "operation": "core.start",
+      "version": 1
+    },
+    {
+      "id": "alpha",
+      "operation": "test.interop.alpha",
+      "version": 1,
+      "parameters": {
+        "name": "Alpha"
+      }
+    },
+    {
+      "id": "beta",
+      "operation": "test.interop.beta",
+      "version": 1
+    }
+  ],
+  "controlEdges": [
+    {
+      "from": "start",
+      "to": "alpha"
+    },
+    {
+      "from": "alpha",
+      "to": "beta"
+    }
+  ],
+  "dataEdges": [
+    {
+      "from": {
+        "node": "alpha",
+        "port": "result"
+      },
+      "to": {
+        "node": "beta",
+        "port": "source"
+      }
+    }
+  ],
+  "inputBindings": [
+    {
+      "fromInput": "scene",
+      "to": {
+        "node": "alpha",
+        "port": "target"
+      }
+    },
+    {
+      "fromInput": "count",
+      "to": {
+        "node": "beta",
+        "port": "count"
+      }
+    }
+  ],
+  "layout": {
+    "nodes": {
+      "start": {
+        "x": 0e0,
+        "y": 0e0
+      },
+      "alpha": {
+        "x": 0e0,
+        "y": 0e0
+      },
+      "beta": {
+        "x": 0e0,
+        "y": 0e0
+      }
+    },
+    "notes": []
+  }
+}

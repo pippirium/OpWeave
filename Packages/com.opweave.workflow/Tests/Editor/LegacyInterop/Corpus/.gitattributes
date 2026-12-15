@@ -1,0 +1,2 @@
+# Corpus files are byte-hashed provenance evidence: never convert their line endings.
+*.json -text

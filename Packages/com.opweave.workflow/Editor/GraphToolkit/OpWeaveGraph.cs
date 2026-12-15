@@ -36,6 +36,16 @@ namespace OpWeave.GraphToolkit
         [SerializeField] internal string carriedJson = "";
 
         /// <summary>
+        /// The serialized pending explicit migration overlay (T-W5.3-25): the
+        /// original and migrated strict JSON object plus the revision Apply
+        /// consented to. The graph buffer edit that imports the migrated
+        /// document records this in the same Undo scope; the next ordinary
+        /// import/reload or successful publication clears it. It is never a
+        /// file-write request and never moves the JSON sync baseline.
+        /// </summary>
+        [SerializeField] internal string pendingMigrationJson = "";
+
+        /// <summary>
         /// The serialized provenance of the SG-17 carrier: the random import
         /// tokens the last <see cref="GraphJsonConverter.Import"/> issued,
         /// one per element it created. Each element records its own token in
@@ -51,6 +61,22 @@ namespace OpWeave.GraphToolkit
         /// hand-editing the token is unsupported.
         /// </summary>
         [SerializeField] internal List<string> importedTokens = new List<string>();
+
+        /// <summary>
+        /// The fingerprint of the destructible editor-buffer state immediately
+        /// after the last <see cref="GraphJsonConverter.Import"/> (T-W5.3-25).
+        /// The migration overlay itself is deliberately outside this canonical
+        /// content zero point because successful publication clears it without
+        /// reimporting; it remains in the migration session fingerprint and is
+        /// semantic export input. Migration consent is valid only while the
+        /// current destructible state still equals this canonical post-import
+        /// state; otherwise the buffer contains a semantic edit, GUI-only
+        /// content, a noncanonical representation, or presentation state the
+        /// preview cannot represent. The field is serialized so the proof
+        /// survives domain reload and asset reopen. It is not itself part of
+        /// the fingerprint.
+        /// </summary>
+        [SerializeField] internal string canonicalImportFingerprint = "";
 
         /// <summary>
         /// The path of the <c>.opweave.json</c> document this graph was last

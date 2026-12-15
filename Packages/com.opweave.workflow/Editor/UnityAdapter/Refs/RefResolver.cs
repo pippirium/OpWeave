@@ -79,8 +79,12 @@ namespace OpWeave.UnityAdapter
     /// </para>
     /// <para>
     /// <b>Local, reversible choices where SPEC leaves the shape open.</b>
-    /// Scene resolution failure maps to OW-UNITY-003 for any unusable
-    /// scene key — the <see cref="EditorRequirementEvaluator"/> reading;
+    /// Scene resolution maps a key selecting an unloaded scene to
+    /// OW-UNITY-003 — the <see cref="EditorRequirementEvaluator"/> reading —
+    /// and "no key resolves" to OW-UNITY-001, the §J "referenced object not
+    /// found" (2026-11-27 OD-04); a <c>prefab-contents:</c> scene value
+    /// answers the registered contents' own preview scene or OW-UNITY-003,
+    /// through the Run-resource lookup only;
     /// a ComponentRef without an owner, an unknown component class id and
     /// an out-of-range index are OW-UNITY-001 (the §G2 error set has no
     /// type-level code; OW-TYPE-003 covers only malformed Ref shape);
@@ -244,11 +248,12 @@ namespace OpWeave.UnityAdapter
         /// Resolves a SceneRef value — a <c>{kind:"scene",…}</c> object, or a
         /// bare scene path/name string — to the loaded scene it names (SPEC
         /// §G2: guid → path → <c>GetSceneByPath</c>). Scene is a struct, so
-        /// <see cref="Resolve{T}"/> cannot carry it; Operations take this
-        /// path through the concrete class.
+        /// <see cref="Resolve{T}"/> cannot carry it; this is the public
+        /// <see cref="IRefResolver"/> member of the 2026-11-27 OD-04
+        /// contract, used by internal callers and external assemblies alike.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="sceneRef"/> is null.</exception>
-        internal Result<Scene> ResolveScene(JsonValue sceneRef)
+        public Result<Scene> ResolveScene(JsonValue sceneRef)
         {
             if (sceneRef is null)
             {
@@ -633,8 +638,23 @@ namespace OpWeave.UnityAdapter
             }
         }
 
+        // SPEC §G2: a "prefab-contents:<guid>" scene value names the Run's
+        // prefab_edit contents. It resolves only through the Run-resource
+        // lookup (PrefabContentsLookup) to the contents' own preview scene;
+        // an unopened or unregistered resource is OW-UNITY-003 — the
+        // prefab-contents key never falls back to a path/name lookup.
         private Result<Scene> ResolveSceneString(string name, string jsonPath)
         {
+            if (name.StartsWith(PrefabContentsPrefix, StringComparison.Ordinal))
+            {
+                var contents = _prefabContentsRoots?.Invoke(
+                    name.Substring(PrefabContentsPrefix.Length));
+                return contents == null
+                    ? Fail<Scene>(ErrorCodes.OW_UNITY_003,
+                        "No open prefab contents resource matches the ref's scene.",
+                        jsonPath)
+                    : Result<Scene>.Success(contents.scene);
+            }
             var byPath = SceneManager.GetSceneByPath(name);
             if (byPath.isLoaded)
             {
@@ -653,7 +673,9 @@ namespace OpWeave.UnityAdapter
         // key is consulted only when the guid names nothing, and a guid that
         // resolves elsewhere conflicts with a present path key (OW-UNITY-002).
         // A path that names no loaded scene is OW-UNITY-003 — the
-        // EditorRequirementEvaluator reading of an unusable scene key.
+        // EditorRequirementEvaluator reading of an unusable scene key —
+        // while no key resolving at all is OW-UNITY-001, the §J "referenced
+        // object not found" the 2026-11-27 OD-04 contract assigns to it.
         private Result<Scene> ResolveSceneObject(JObject sceneObj, string jsonPath)
         {
             var guid = StringMemberChecked(sceneObj, "guid", jsonPath, out var guidError);
@@ -678,7 +700,7 @@ namespace OpWeave.UnityAdapter
             var target = guidResolved ? guidPath! : path;
             if (target is null)
             {
-                return Fail<Scene>(ErrorCodes.OW_UNITY_003,
+                return Fail<Scene>(ErrorCodes.OW_UNITY_001,
                     "No key of the scene ref identifies a scene.", jsonPath);
             }
             if (guid is not null && !guidResolved &&

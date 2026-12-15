@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "id": "start-only",
+  "title": "start-only",
+  "nodes": [
+    {
+      "id": "start",
+      "operation": "core.start",
+      "version": 1
+    }
+  ],
+  "controlEdges": []
+}

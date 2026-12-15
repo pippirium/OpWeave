@@ -33,6 +33,27 @@ namespace OpWeave.UnityAdapter
         Result<T> Resolve<T>(JsonValue refJson) where T : UnityEngine.Object;
 
         /// <summary>
+        /// Resolves <paramref name="sceneRef"/> — a <c>{kind:"scene",…}</c>
+        /// SceneRef object or a bare scene path/name string — to the loaded
+        /// scene it names, applying exactly the SPEC §G2 SceneRef resolution
+        /// order: guid → path (<c>AssetDatabase.GUIDToAssetPath</c>) →
+        /// <c>SceneManager.GetSceneByPath</c>. <see cref="UnityEngine.SceneManagement.Scene"/>
+        /// is a struct, so it cannot ride <see cref="Resolve{T}"/>'s
+        /// <see cref="UnityEngine.Object"/> constraint; this dedicated
+        /// member is the 2026-11-27 OD-04 addition.
+        /// </summary>
+        /// <remarks>
+        /// Ordering, ambiguity and error rules are the SceneRef row's own:
+        /// OW-UNITY-001 when no key resolves, OW-UNITY-002 when keys
+        /// contradict each other, OW-UNITY-003 when the selected scene is
+        /// not loaded — including an unopened <c>prefab-contents:</c>
+        /// resource, which resolves only through the Run-resource rule and
+        /// is never bypassed. Resolution never caches: every call
+        /// re-evaluates the Ref's keys against the live Editor state.
+        /// </remarks>
+        Result<UnityEngine.SceneManagement.Scene> ResolveScene(JsonValue sceneRef);
+
+        /// <summary>
         /// Produces the Ref of type <paramref name="refTypeId"/> for
         /// <paramref name="obj"/> with every key the object can hold filled
         /// (SPEC §G2). <paramref name="refTypeId"/> is a SPEC §B5 Ref Type ID

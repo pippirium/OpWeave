@@ -27,5 +27,29 @@ namespace OpWeave.UnityAdapter.Tests
                 "(defineConstraints: UNITY_6000_5_OR_NEWER).");
 #endif
         }
+
+        // T-W5.3-17 (SPEC §G0): the presentation-neutral document seam has
+        // no version constraint — it is the assembly the future
+        // 6000.0.67f1 document-native editor consumes, so it must exist on
+        // every supported Editor and never reference the GTK assembly in
+        // either direction.
+        [Test]
+        public void DocumentServicesAssembly_LoadedOnEverySupportedEditor()
+        {
+            var assembly =
+                AssemblyReferenceInspector.FindAssembly("OpWeave.DocumentServices");
+            Assert.IsNotNull(assembly,
+                "OpWeave.DocumentServices carries no defineConstraints and " +
+                "must be compiled on every supported Editor (T-W5.3-17).");
+            var gtkReferences = AssemblyReferenceInspector
+                .ReferencedAssemblyNames(assembly!)
+                .Where(name => name.Contains(
+                    "GraphToolkit", StringComparison.Ordinal))
+                .ToList();
+            Assert.IsEmpty(gtkReferences,
+                "OpWeave.DocumentServices must not reference any Graph " +
+                "Toolkit assembly (T-W5.3-17): " +
+                string.Join(", ", gtkReferences));
+        }
     }
 }

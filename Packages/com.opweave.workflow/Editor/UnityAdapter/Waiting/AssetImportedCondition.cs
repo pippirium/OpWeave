@@ -140,12 +140,19 @@ namespace OpWeave.UnityAdapter
             }
             if (allLoaded)
             {
+                // The wait's own end of the §G4 attribution window: a
+                // custom Operation — which cannot call the capture's
+                // EndStep — shares this completion path (the standard
+                // Operation's EndStep call closes the same window again,
+                // a no-op).
+                BusyAttribution.EndForBoundStep();
                 return WaitStatus.Done();
             }
 
             var nulls = state.Nulls + 1;
             if (nulls >= MaxConsecutiveNulls)
             {
+                BusyAttribution.EndForBoundStep();
                 return WaitStatus.Failed(ImportFailed(errors));
             }
             return WaitStatus.Pending(WriteToken(state.Paths, nulls, errors));
@@ -208,18 +215,70 @@ namespace OpWeave.UnityAdapter
         }
 
         // Attribution by path mention: an import error names the asset path it
-        // failed on, which is the only identity a Console line carries.
+        // failed on, which is the only identity a Console line carries. SPEC
+        // §F6 forbids raw substring attribution — the sibling-prefix false
+        // positive — so a mention counts only as strict containment: the text
+        // on both sides of the match is a delimiter, never a character that
+        // could continue the path into a longer one. The normalized '/'
+        // asset-path form is compared under the platform's Windows
+        // case-insensitive rule.
         private static bool MentionsPath(string message, IReadOnlyList<string> paths)
         {
             for (var i = 0; i < paths.Count; i++)
             {
-                if (message.IndexOf(paths[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                if (ContainsPathMention(message, paths[i]))
                 {
                     return true;
                 }
             }
             return false;
         }
+
+        // One case-folded scan of the message: every occurrence is tried and
+        // one counts only when neither neighbour is a path character — an
+        // error naming a sibling whose name merely extends the waited path
+        // (a.txt.bak, a.txt2, report-final.txt) or a child under it
+        // (data/inner.txt) names a different asset and is not this wait's
+        // evidence.
+        private static bool ContainsPathMention(string message, string path)
+        {
+            if (path.Length == 0 || path.Length > message.Length)
+            {
+                return false;
+            }
+            var index = 0;
+            for (;;)
+            {
+                var found =
+                    message.IndexOf(path, index, StringComparison.OrdinalIgnoreCase);
+                if (found < 0)
+                {
+                    return false;
+                }
+                var end = found + path.Length;
+                if ((found == 0 || IsPathBoundary(message[found - 1])) &&
+                    (end == message.Length || IsPathBoundary(message[end])))
+                {
+                    return true;
+                }
+                index = found + 1;
+            }
+        }
+
+        // Whether the character next to a path mention can extend the path
+        // itself: every letter or digit and the name/separator characters
+        // Windows asset paths keep (_ - . / \ and the other characters a file
+        // name may end with) are path characters, so a match fails the
+        // boundary wherever one touches it. The remaining characters —
+        // quotes, whitespace, colon, brackets and closing punctuation — are
+        // what delimit a path inside a Console line. A sibling whose longer
+        // name continues with a delimiter-typed character (a space or a
+        // parenthesis, say) is the documented residual of a text channel
+        // that carries no path identity.
+        private static bool IsPathBoundary(char c) =>
+            !char.IsLetterOrDigit(c) && PathNameChars.IndexOf(c) < 0;
+
+        private const string PathNameChars = "_-./\\~!@#$%^&+=";
 
         private static JsonValue WriteToken(
             IReadOnlyList<string> paths, int nulls, IReadOnlyList<string> errors) =>

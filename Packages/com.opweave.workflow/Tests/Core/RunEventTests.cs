@@ -231,6 +231,7 @@ namespace OpWeave.Core.Tests
                 new AlwaysSatisfiedRequirements(),
                 _ => Undo,
                 () => false,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment,
                 monotonicTimerFactory: () => new FakeMonotonicTimer(0));
 
             internal RegistrySnapshot Snapshot() =>

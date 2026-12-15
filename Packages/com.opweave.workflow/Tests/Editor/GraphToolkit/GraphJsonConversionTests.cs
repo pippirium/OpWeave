@@ -17,6 +17,7 @@ using OpWeave.Core;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Registry;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using OpWeave.UnityAdapter;
 using Unity.GraphToolkit.Editor;
@@ -297,7 +298,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, FixtureLossy);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "error: " + result.ErrorMessage);
 
                 var reread = WorkflowSerializer.Read(File.ReadAllText(path));
@@ -507,7 +508,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, FixtureFull);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "error: " + result.ErrorMessage);
 
                 var reread = WorkflowSerializer.Read(File.ReadAllText(path));
@@ -533,7 +534,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, fixture);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "error: " + result.ErrorMessage);
 
                 // tags is not GUI-owned (SPEC §0.6 SG-17): an explicit
@@ -562,7 +563,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, FixtureMinimal);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "error: " + result.ErrorMessage);
 
                 // A missing member is never materialized: absent tags stays
@@ -594,7 +595,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, fixture);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "error: " + result.ErrorMessage);
 
                 // tags is not GUI-owned (SPEC §0.6 SG-17): an explicit
@@ -630,21 +631,21 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, external);
 
                 var first = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.ExternalModification, first.Status,
+                Assert.AreEqual(DocumentSaveStatus.ExternalModification, first.Status,
                     "an out-of-band change must block automatic overwrite; " +
                     "error: " + first.ErrorMessage);
                 Assert.AreEqual(external, File.ReadAllText(path),
                     "the refused save must leave the file untouched");
 
                 var retry = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.ExternalModification, retry.Status,
+                Assert.AreEqual(DocumentSaveStatus.ExternalModification, retry.Status,
                     "the block persists until an explicit human choice; " +
                     "error: " + retry.ErrorMessage);
 
                 // Path A: explicit human "Overwrite JSON" — the graph's owned
                 // keys win; the external non-owned metadata is kept.
                 var overwrite = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, overwrite.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, overwrite.Status,
                     "error: " + overwrite.ErrorMessage);
                 var afterOverwrite = WorkflowSerializer.Read(File.ReadAllText(path)).Value!;
                 Assert.AreEqual("External Title", afterOverwrite.Title,
@@ -669,7 +670,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, external);
 
                 var conflict = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.ExternalModification, conflict.Status,
+                Assert.AreEqual(DocumentSaveStatus.ExternalModification, conflict.Status,
                     "error: " + conflict.ErrorMessage);
 
                 // Path B: explicit human "Reload JSON" — the graph is rebuilt
@@ -679,7 +680,7 @@ namespace OpWeave.UnityAdapter.Tests
                 Assert.IsTrue(reloaded.Ok);
                 var saved = GraphJsonFile.SaveToFile(
                     graph, path, reloaded.Value!, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, saved.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, saved.Status,
                     "after reload the baseline matches and the save proceeds; " +
                     "error: " + saved.ErrorMessage);
             });
@@ -703,7 +704,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, external);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.Status,
                     "a metadata-only external change must not block the save; " +
                     "error: " + result.ErrorMessage);
                 var reread = WorkflowSerializer.Read(File.ReadAllText(path)).Value!;
@@ -725,13 +726,13 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, "{ this is not valid json");
 
                 var automatic = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidJson, automatic.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidJson, automatic.Status,
                     "error: " + automatic.ErrorMessage);
                 Assert.IsNotEmpty(automatic.Diagnostics.ToList(),
                     "the refusal carries the read diagnostics");
 
                 var explicitResult = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidJson, explicitResult.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidJson, explicitResult.Status,
                     "overwriting unparseable JSON is refused even explicitly; " +
                     "error: " + explicitResult.ErrorMessage);
                 Assert.AreEqual("{ this is not valid json", File.ReadAllText(path),
@@ -750,13 +751,13 @@ namespace OpWeave.UnityAdapter.Tests
                 File.Delete(path);
 
                 var result = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.ExternalModification, result.Status,
+                Assert.AreEqual(DocumentSaveStatus.ExternalModification, result.Status,
                     "a file deleted outside the GUI is an external change, not a silent recreate; " +
                     "error: " + result.ErrorMessage);
                 Assert.IsFalse(File.Exists(path), "the refused save must not recreate the file");
 
                 var overwrite = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, overwrite.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, overwrite.Status,
                     "an explicit human overwrite may recreate the file; " +
                     "error: " + overwrite.ErrorMessage);
                 Assert.IsTrue(File.Exists(path));
@@ -813,7 +814,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "wires referencing the ambiguous identity are not emitted");
 
                 var refused = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "a save that would silently drop refused carried items is blocked; " +
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path),
@@ -822,7 +823,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "the refusal carries the per-item diagnostics");
 
                 var overwrite = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, overwrite.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, overwrite.Status,
                     "an explicit human overwrite drops the refused items by choice; " +
                     "error: " + overwrite.ErrorMessage);
             });
@@ -865,7 +866,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "the deleted node's carried wires must not come back on the copy");
 
                 var refused = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -909,7 +910,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "only the wire that never touched the old alpha remains");
 
                 var refused = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -953,7 +954,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "the carried control edge must not re-attach to the claimant of 'ghost'");
 
                 var refused = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -987,7 +988,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "the carried bindings must not rewire to the renamed variable");
 
                 var refused = GraphJsonFile.SaveToFile(graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -1021,7 +1022,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var saved = GraphJsonFile.SaveToFile(
                     reloaded, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, saved.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, saved.Status,
                     "a save after a reload writes instead of refusing; " +
                     "error: " + saved.ErrorMessage);
 
@@ -1073,7 +1074,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     reloaded, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -1126,14 +1127,14 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "a save that would drop the diagnosed content is blocked; " +
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
 
                 var overwrite = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, overwrite.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, overwrite.Status,
                     "an explicit human overwrite drops the malformed carrier by choice; " +
                     "error: " + overwrite.ErrorMessage);
             });
@@ -1172,7 +1173,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -1216,7 +1217,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureFull, File.ReadAllText(path));
             });
@@ -1265,7 +1266,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureLossy, File.ReadAllText(path));
             });
@@ -1353,14 +1354,14 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var refused = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: false);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidGraph, refused.Status,
+                Assert.AreEqual(DocumentSaveStatus.InvalidDocument, refused.Status,
                     "a save that would silently drop the malformed wire is blocked; " +
                     "error: " + refused.ErrorMessage);
                 Assert.AreEqual(FixtureMinimal, File.ReadAllText(path));
 
                 var overwrite = GraphJsonFile.SaveToFile(
                     graph, path, baseline, explicitOverwrite: true);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, overwrite.Status,
+                Assert.AreEqual(DocumentSaveStatus.Saved, overwrite.Status,
                     "an explicit human overwrite drops the malformed wire by choice; " +
                     "error: " + overwrite.ErrorMessage);
             });
@@ -1511,6 +1512,44 @@ namespace OpWeave.UnityAdapter.Tests
                 assetCreated = graph is not null;
                 Assert.IsNotNull(graph, "GraphDatabase.CreateGraph must return a graph");
                 body(graph!);
+            }
+            finally
+            {
+                if (assetCreated)
+                {
+                    AssetDatabase.DeleteAsset(TempPath);
+                }
+                if (folderCreated)
+                {
+                    AssetDatabase.DeleteAsset(TempDir);
+                }
+            }
+        }
+
+        internal static System.Collections.IEnumerator WithGraphAsync(
+            Func<OpWeaveGraph, System.Collections.IEnumerator> body)
+        {
+            var folderCreated = false;
+            var assetCreated = false;
+            try
+            {
+                if (!AssetDatabase.IsValidFolder(TempDir))
+                {
+                    AssetDatabase.CreateFolder("Assets", "GraphJsonConversionTests");
+                    folderCreated = true;
+                }
+                if (AssetDatabase.LoadMainAssetAtPath(TempPath) is not null)
+                {
+                    AssetDatabase.DeleteAsset(TempPath);
+                }
+                var graph = GraphDatabase.CreateGraph<OpWeaveGraph>(TempPath);
+                assetCreated = graph is not null;
+                Assert.IsNotNull(graph, "GraphDatabase.CreateGraph must return a graph");
+                var inner = body(graph!);
+                while (inner.MoveNext())
+                {
+                    yield return inner.Current;
+                }
             }
             finally
             {

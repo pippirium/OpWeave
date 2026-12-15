@@ -168,6 +168,7 @@ namespace OpWeave.Core.Tests
                 new FakeRequirements(),
                 _ => new UndoScope(),
                 () => false,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment,
                 monotonicTimerFactory: () =>
                     new FakeMonotonicTimer(MonotonicAdvancePerReadMs),
                 releaseResource: (_, resource) => Result<Unit>.Success(Unit.Value));

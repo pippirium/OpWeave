@@ -119,6 +119,14 @@ namespace OpWeave.Core.Persistence
         /// <summary>The Run state the folded records end in.</summary>
         internal RunState State { get; private set; } = RunState.Queued;
 
+        /// <summary>
+        /// True once a RunStarted record was folded. Internal recovery state
+        /// only: a strict-recovery NeedsReview can be raised before the first
+        /// start, and the human retry path must know whether it still owes
+        /// the RunStarted record before it may drive the retried step.
+        /// </summary>
+        internal bool RunStarted { get; private set; }
+
         /// <summary>A CancelRequested the journal has not yet followed with RunFinished.</summary>
         internal bool CancelPending { get; private set; }
 
@@ -296,7 +304,14 @@ namespace OpWeave.Core.Persistence
                     State = RunState.Cancelled;
                     return true;
                 case JournalRecordType.RunStarted:
+                    RunStarted = true;
+                    State = RunState.Running;
+                    return true;
                 case JournalRecordType.RunResumed:
+                    // A resume record can only belong to a started Run; the
+                    // mark is conservative recovery knowledge for a journal
+                    // whose earlier start is already behind this record.
+                    RunStarted = true;
                     State = RunState.Running;
                     return true;
                 case JournalRecordType.RunSuspended:
@@ -358,10 +373,26 @@ namespace OpWeave.Core.Persistence
                     {
                         return false;
                     }
+                    // SPEC §F2 (2026-12-07): the three recovery members are
+                    // required. resumeToken is an opaque non-null JSON value;
+                    // waitingFor and deadline are strings. A missing, null or
+                    // mistyped member makes the required record uninterpretable
+                    // — never a clean Waiting snapshot, even on the last line.
+                    if (data[ResumeTokenMember] is not { } resumeToken ||
+                        resumeToken.Type == JTokenType.Null ||
+                        data[DeadlineMember] is not JValue deadline ||
+                        deadline.Type != JTokenType.String ||
+                        deadline.Value is not string deadlineText ||
+                        data[WaitingForMember] is not JValue waitingFor ||
+                        waitingFor.Type != JTokenType.String ||
+                        waitingFor.Value is not string waitingForText)
+                    {
+                        return false;
+                    }
                     fold.State = StepState.Waiting;
-                    fold.ResumeToken = Token(data[ResumeTokenMember]);
-                    fold.Deadline = StringMember(data, DeadlineMember);
-                    fold.WaitingFor = StringMember(data, WaitingForMember);
+                    fold.ResumeToken = JsonValue.From(resumeToken);
+                    fold.Deadline = deadlineText;
+                    fold.WaitingFor = waitingForText;
                     fold.RetryNotBefore = null;
                     fold.Changes = waitingChanges;
                     StepUnresolved = true;

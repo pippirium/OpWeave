@@ -1,0 +1,24 @@
+{
+    "name": "OpWeave.LegacyEditor",
+    "rootNamespace": "OpWeave.LegacyEditor",
+    "references": [
+        "OpWeave.Core",
+        "OpWeave.UnityAdapter",
+        "OpWeave.DocumentServices"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "Newtonsoft.Json.dll"
+    ],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "!UNITY_6000_5_OR_NEWER"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

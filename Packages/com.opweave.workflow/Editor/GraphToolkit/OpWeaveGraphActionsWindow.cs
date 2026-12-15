@@ -80,6 +80,23 @@ namespace OpWeave.GraphToolkit
                     {
                         Apply(GraphActions.ImportJson(graph!));
                     }
+                    if (GUILayout.Button("Preview Migration"))
+                    {
+                        var preview = GraphMigrationService.CreatePreview(graph!);
+                        if (preview.Session is null)
+                        {
+                            Apply(GraphActionResult.Failed(
+                                preview.Message,
+                                System.Array.Empty<OpWeave.Core.Diagnostic>()));
+                        }
+                        else
+                        {
+                            GraphMigrationPreviewWindow.Open(preview.Session);
+                            Apply(GraphActionResult.Passed(
+                                preview.Message,
+                                System.Array.Empty<OpWeave.Core.Diagnostic>()));
+                        }
+                    }
                 }
             }
             if (GUILayout.Button("Open Run Viewer"))

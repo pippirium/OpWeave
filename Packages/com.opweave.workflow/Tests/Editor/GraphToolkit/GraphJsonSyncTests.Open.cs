@@ -18,6 +18,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
@@ -43,11 +44,11 @@ namespace OpWeave.UnityAdapter.Tests
                 var result = GraphJsonSync.ResolveOnOpen(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreEqual(GraphJsonSyncOutcome.NoAction, result.Outcome);
-                Assert.AreEqual(GraphJsonSyncState.InSync, result.Check.State);
+                Assert.AreEqual(DocumentSyncState.InSync, result.Check.State);
                 Assert.IsFalse(result.PromptShown);
                 Assert.AreEqual(0, prompts, "an unchanged JSON must open without a prompt");
                 AssertSynced(graph, path, baseline);
@@ -72,11 +73,11 @@ namespace OpWeave.UnityAdapter.Tests
                 var result = GraphJsonSync.ResolveOnOpen(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreEqual(GraphJsonSyncOutcome.NoAction, result.Outcome);
-                Assert.AreEqual(GraphJsonSyncState.InSync, result.Check.State);
+                Assert.AreEqual(DocumentSyncState.InSync, result.Check.State);
                 Assert.AreEqual(0, prompts);
                 AssertSynced(graph, path, baseline);
             });
@@ -98,19 +99,19 @@ namespace OpWeave.UnityAdapter.Tests
                     baseline.Canonical.WorkflowHash, externalDoc.Canonical.WorkflowHash);
 
                 var prompts = 0;
-                GraphJsonSyncCheck? seen = null;
+                DocumentSyncCheck? seen = null;
                 var result = GraphJsonSync.ResolveOnOpen(graph, check =>
                 {
                     prompts++;
                     seen = check;
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
 
                 Assert.AreEqual(1, prompts, "the external edit must produce the choice");
                 Assert.IsTrue(result.PromptShown);
-                Assert.AreEqual(GraphJsonSyncChoice.ReloadJson, result.Choice);
+                Assert.AreEqual(DocumentSyncChoice.ReloadJson, result.Choice);
                 Assert.AreEqual(GraphJsonSyncOutcome.Reloaded, result.Outcome);
-                Assert.AreEqual(GraphJsonSyncState.ExternalModification, seen!.State);
+                Assert.AreEqual(DocumentSyncState.ExternalModification, seen!.State);
                 Assert.AreEqual(
                     externalDoc.Canonical.WorkflowHash, seen.Document!.Canonical.WorkflowHash,
                     "the prompt receives the conflicting on-disk document");
@@ -128,9 +129,9 @@ namespace OpWeave.UnityAdapter.Tests
                 AssertSynced(graph, path, externalDoc);
 
                 // A second open sees an in-sync file: no prompt.
-                var again = GraphJsonSync.ResolveOnOpen(graph, _ => GraphJsonSyncChoice.Cancel);
+                var again = GraphJsonSync.ResolveOnOpen(graph, _ => DocumentSyncChoice.Cancel);
                 Assert.AreEqual(GraphJsonSyncOutcome.NoAction, again.Outcome);
-                Assert.AreEqual(GraphJsonSyncState.InSync, again.Check.State);
+                Assert.AreEqual(DocumentSyncState.InSync, again.Check.State);
             });
         }
 
@@ -146,11 +147,11 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(path, external);
 
                 var result = GraphJsonSync.ResolveOnOpen(
-                    graph, _ => GraphJsonSyncChoice.OverwriteJson);
+                    graph, _ => DocumentSyncChoice.OverwriteJson);
 
                 Assert.IsTrue(result.PromptShown);
                 Assert.AreEqual(GraphJsonSyncOutcome.Overwritten, result.Outcome);
-                Assert.AreEqual(GraphJsonSaveStatus.Saved, result.SaveStatus);
+                Assert.AreEqual(DocumentSaveStatus.Saved, result.SaveStatus);
 
                 // The graph's owned content won; the file now matches the
                 // graph, not the external edit.
@@ -175,7 +176,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var external = FixtureSync.Replace("\"name\": \"Alpha\"", "\"name\": \"External\"");
                 File.WriteAllText(path, external);
 
-                var result = GraphJsonSync.ResolveOnOpen(graph, _ => GraphJsonSyncChoice.Cancel);
+                var result = GraphJsonSync.ResolveOnOpen(graph, _ => DocumentSyncChoice.Cancel);
 
                 Assert.AreEqual(GraphJsonSyncOutcome.Cancelled, result.Outcome);
                 Assert.AreEqual(external, File.ReadAllText(path),
@@ -193,7 +194,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                 // The divergence persists: the next check reports it again.
                 var recheck = GraphJsonSync.CheckOnOpen(graph);
-                Assert.AreEqual(GraphJsonSyncState.ExternalModification, recheck.State);
+                Assert.AreEqual(DocumentSyncState.ExternalModification, recheck.State);
             });
         }
 
@@ -208,19 +209,19 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var cancelled = GraphJsonSync.ResolveOnOpen(graph, check =>
                 {
-                    Assert.AreEqual(GraphJsonSyncState.Missing, check.State);
-                    return GraphJsonSyncChoice.Cancel;
+                    Assert.AreEqual(DocumentSyncState.Missing, check.State);
+                    return DocumentSyncChoice.Cancel;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.Cancelled, cancelled.Outcome);
                 Assert.IsFalse(File.Exists(path), "cancel must not recreate the file");
 
-                var reloaded = GraphJsonSync.ResolveOnOpen(graph, _ => GraphJsonSyncChoice.ReloadJson);
+                var reloaded = GraphJsonSync.ResolveOnOpen(graph, _ => DocumentSyncChoice.ReloadJson);
                 Assert.AreEqual(GraphJsonSyncOutcome.ReloadFailed, reloaded.Outcome,
                     "there is no document to reload from a missing file");
                 Assert.IsFalse(File.Exists(path));
 
                 var result = GraphJsonSync.ResolveOnOpen(
-                    graph, _ => GraphJsonSyncChoice.OverwriteJson);
+                    graph, _ => DocumentSyncChoice.OverwriteJson);
                 Assert.AreEqual(GraphJsonSyncOutcome.Overwritten, result.Outcome);
                 Assert.IsTrue(File.Exists(path),
                     "an explicit human overwrite recreates the file");
@@ -243,17 +244,17 @@ namespace OpWeave.UnityAdapter.Tests
 
                 var reloaded = GraphJsonSync.ResolveOnOpen(graph, check =>
                 {
-                    Assert.AreEqual(GraphJsonSyncState.InvalidJson, check.State);
+                    Assert.AreEqual(DocumentSyncState.InvalidJson, check.State);
                     Assert.IsNotEmpty(check.Diagnostics.ToList());
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.ReloadFailed, reloaded.Outcome,
                     "an unparseable file cannot be reloaded");
 
                 var result = GraphJsonSync.ResolveOnOpen(
-                    graph, _ => GraphJsonSyncChoice.OverwriteJson);
+                    graph, _ => DocumentSyncChoice.OverwriteJson);
                 Assert.AreEqual(GraphJsonSyncOutcome.Refused, result.Outcome);
-                Assert.AreEqual(GraphJsonSaveStatus.InvalidJson, result.SaveStatus,
+                Assert.AreEqual(DocumentSaveStatus.InvalidJson, result.SaveStatus,
                     "overwriting unparseable JSON is refused even explicitly");
                 Assert.AreEqual("{ this is not valid json", File.ReadAllText(path),
                     "the unparseable file is never destroyed");
@@ -269,10 +270,10 @@ namespace OpWeave.UnityAdapter.Tests
                 var result = GraphJsonSync.ResolveOnOpen(graph, _ =>
                 {
                     Assert.Fail("an unlinked graph must never prompt");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
                 Assert.AreEqual(GraphJsonSyncOutcome.NoAction, result.Outcome);
-                Assert.AreEqual(GraphJsonSyncState.Unlinked, result.Check.State);
+                Assert.AreEqual(DocumentSyncState.Unlinked, result.Check.State);
             });
         }
 
@@ -360,8 +361,8 @@ namespace OpWeave.UnityAdapter.Tests
                     "the link is serialized into the .opweavegraph itself");
 
                 var prompts = 0;
-                GraphJsonSyncCheck? seen = null;
-                var answer = GraphJsonSyncChoice.Cancel;
+                DocumentSyncCheck? seen = null;
+                var answer = DocumentSyncChoice.Cancel;
                 GraphJsonSync.OpenChoiceProvider = check =>
                 {
                     prompts++;
@@ -473,7 +474,7 @@ namespace OpWeave.UnityAdapter.Tests
                     Assert.AreEqual(++dialogs, TotalDialogs(),
                         "at most one dialog per decided revision");
                     Assert.AreEqual(
-                        GraphJsonSyncState.ExternalModification, seen!.State);
+                        DocumentSyncState.ExternalModification, seen!.State);
                     Assert.AreEqual(external, File.ReadAllText(SiblingJsonPath),
                         "cancel must leave the externally edited file untouched");
                     AssertSynced(cancelled, SiblingJsonPath, baseline,
@@ -501,7 +502,7 @@ namespace OpWeave.UnityAdapter.Tests
                     Assert.AreEqual(++dialogs, TotalDialogs(),
                         "the choice shows exactly once per reopen");
                     Assert.AreEqual(
-                        GraphJsonSyncState.ExternalModification, seen!.State,
+                        DocumentSyncState.ExternalModification, seen!.State,
                         "the new prompt presents the same unchanged conflict");
                     Assert.AreEqual(external, File.ReadAllText(SiblingJsonPath),
                         "a repeated cancel still touches nothing");
@@ -513,7 +514,7 @@ namespace OpWeave.UnityAdapter.Tests
                     // the graph's owned content over the external edit.
                     prompts = 0;
                     seen = null;
-                    answer = GraphJsonSyncChoice.OverwriteJson;
+                    answer = DocumentSyncChoice.OverwriteJson;
                     var completed = Reopen(out var completedGuid);
                     using (var headless = HeadlessWindowErrorCapture.Begin())
                     {
@@ -539,7 +540,7 @@ namespace OpWeave.UnityAdapter.Tests
                         .Replace("\"name\": \"Alpha\"", "\"name\": \"External2\""));
                     prompts = 0;
                     seen = null;
-                    answer = GraphJsonSyncChoice.OverwriteJson;
+                    answer = DocumentSyncChoice.OverwriteJson;
                     var overwritten = Reopen(out var overwrittenGuid);
                     using (var headless = HeadlessWindowErrorCapture.Begin())
                     {
@@ -623,7 +624,7 @@ namespace OpWeave.UnityAdapter.Tests
                     prompts = 0;
                     seen = null;
                     File.WriteAllText(SiblingJsonPath, external);
-                    answer = GraphJsonSyncChoice.ReloadJson;
+                    answer = DocumentSyncChoice.ReloadJson;
                     var reloaded = Reopen(out var reloadedGuid);
                     using (var headless = HeadlessWindowErrorCapture.Begin())
                     {
@@ -717,12 +718,12 @@ namespace OpWeave.UnityAdapter.Tests
                     if (prompts == 1)
                     {
                         File.WriteAllText(path, external2);
-                        return GraphJsonSyncChoice.ReloadJson;
+                        return DocumentSyncChoice.ReloadJson;
                     }
                     Assert.AreEqual(
                         doc2.Canonical.WorkflowHash,
                         check.Document!.Canonical.WorkflowHash);
-                    return GraphJsonSyncChoice.ReloadJson;
+                    return DocumentSyncChoice.ReloadJson;
                 });
 
                 Assert.AreEqual(2, prompts);
@@ -763,12 +764,12 @@ namespace OpWeave.UnityAdapter.Tests
                     if (prompts == 1)
                     {
                         File.WriteAllText(path, external2);
-                        return GraphJsonSyncChoice.OverwriteJson;
+                        return DocumentSyncChoice.OverwriteJson;
                     }
                     Assert.AreEqual(
                         doc2.Canonical.WorkflowHash,
                         check.Document!.Canonical.WorkflowHash);
-                    return GraphJsonSyncChoice.OverwriteJson;
+                    return DocumentSyncChoice.OverwriteJson;
                 });
 
                 Assert.AreEqual(2, prompts);
@@ -826,7 +827,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var result = GraphJsonSync.ResolveOnOpen(graph, _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 });
 
                 Assert.AreEqual(0, prompts,
@@ -920,8 +921,8 @@ namespace OpWeave.UnityAdapter.Tests
                 var projected = GraphJsonConverter.Export(graph, diskDoc);
                 Assert.IsTrue(projected.Ok && projected.Value is not null);
                 var outputGuiHash = differing
-                    ? GraphJsonFile.GuiOwnedHash(diskDoc)
-                    : GraphJsonFile.GuiOwnedHash(projected.Value!);
+                    ? WorkflowDocumentFile.GuiOwnedHash(diskDoc)
+                    : WorkflowDocumentFile.GuiOwnedHash(projected.Value!);
                 Assert.IsTrue(coordinator.WriteIntent(new JsonSyncIntent(
                     resolved, guid, JsonSaveCoordinator.IntentKindCreate,
                     JsonSaveCoordinator.IntentBaseAbsent,
@@ -937,7 +938,7 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     prompts++;
                     presented = check.PresentedRevision;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 };
                 try
                 {

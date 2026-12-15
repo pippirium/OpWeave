@@ -23,6 +23,7 @@ using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Runtime;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using OpWeave.Operations;
 using OpWeave.UnityAdapter;
@@ -457,7 +458,7 @@ namespace OpWeave.UnityAdapter.Tests
                 File.WriteAllText(
                     graph.jsonPath, text.Replace("\"nAsk\"", "\"nRenamed\""));
                 GraphJsonSync.OpenChoiceProvider =
-                    _ => GraphJsonSyncChoice.ReloadJson;
+                    _ => DocumentSyncChoice.ReloadJson;
                 var import = GraphActions.ImportJson(graph);
 
                 Assert.IsTrue(import.Ok, import.Message);

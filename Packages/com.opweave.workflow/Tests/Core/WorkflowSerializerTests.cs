@@ -1,9 +1,11 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
 using OpWeave.Core.Model;
@@ -590,6 +592,504 @@ namespace OpWeave.Core.Tests
             Assert.IsTrue(parameters.ContainsKey("explicitNull"));
             Assert.AreEqual("null", parameters["explicitNull"].CanonicalText);
             Assert.IsFalse(parameters.ContainsKey("absent"));
+        }
+
+        // ── SPEC §A2 member presence (OD-08): every P2 state round-trips ──────
+
+        // Asserts a document carrying `fragment` (the raw member text, spliced
+        // ahead of "nodes") reads `member` with `presence`, writes it back as
+        // `expectedRaw` (null = the member is omitted), keeps read→write→read
+        // equal and stays write→read→write byte-identical
+        // (SPEC §A2 member presence, §A3 item 6).
+        private static void AssertTopLevelPresence(
+            string member, string fragment, MemberPresence presence, string? expectedRaw)
+        {
+            var document = MustRead(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," + fragment +
+                "\"nodes\":[{\"id\":\"start\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}");
+
+            Assert.AreEqual(presence, TopLevelPresence(document, member), member);
+
+            var written = WorkflowSerializer.Write(document);
+            AssertWrittenValue(JObject.Parse(written), member, expectedRaw);
+
+            var reparsed = MustRead(written);
+            Assert.AreEqual(document, reparsed, member + " read→write→read");
+            Assert.AreEqual(presence, TopLevelPresence(reparsed, member), member + " reread");
+            Assert.AreEqual(
+                written, WorkflowSerializer.Write(reparsed),
+                member + " write→read→write must be byte-identical");
+        }
+
+        private static MemberPresence TopLevelPresence(WorkflowDocument document, string member) =>
+            member switch
+            {
+                "title" => document.TitlePresence,
+                "description" => document.DescriptionPresence,
+                "tags" => document.TagsPresence,
+                "inputs" => document.InputsPresence,
+                "outputs" => document.OutputsPresence,
+                "dataEdges" => document.DataEdgesPresence,
+                "inputBindings" => document.InputBindingsPresence,
+                "layout" => document.LayoutPresence,
+                _ => throw new ArgumentException("Not a P2 top-level member: " + member),
+            };
+
+        // The member is omitted when expectedRaw is null; otherwise the written
+        // value deep-equals the expected raw JSON.
+        private static void AssertWrittenValue(JObject obj, string member, string? expectedRaw)
+        {
+            var token = obj[member];
+            if (expectedRaw is null)
+            {
+                Assert.IsNull(token, member + " must be omitted: " + obj);
+                return;
+            }
+            Assert.IsNotNull(token, member + " must be written: " + obj);
+            Assert.IsTrue(
+                JToken.DeepEquals(JToken.Parse(expectedRaw), token),
+                member + ": expected " + expectedRaw + ", got " + token);
+        }
+
+        // Asserts a one-node document whose node object adds `nodeMembers` reads
+        // and writes the parameters/label/policy members exactly as given
+        // (null = omitted), with the same round-trip guarantees.
+        private static WorkflowDocument AssertNodePresence(
+            string nodeMembers, string? parametersRaw, string? labelRaw, string? policyRaw)
+        {
+            var document = MustRead(DocumentWithNodes(
+                "{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1" +
+                nodeMembers + "}"));
+
+            var written = WorkflowSerializer.Write(document);
+            var node = (JObject)((JArray)JObject.Parse(written)["nodes"]!)[0]!;
+            AssertWrittenValue(node, "parameters", parametersRaw);
+            AssertWrittenValue(node, "label", labelRaw);
+            AssertWrittenValue(node, "policy", policyRaw);
+
+            var reparsed = MustRead(written);
+            Assert.AreEqual(document, reparsed);
+            Assert.AreEqual(written, WorkflowSerializer.Write(reparsed));
+            return document;
+        }
+
+        private static void AssertReadFails(string json, string expectedPath)
+        {
+            var result = WorkflowSerializer.Read(json);
+            Assert.IsFalse(result.Ok, "expected failure: " + json);
+            var found = false;
+            foreach (var diagnostic in result.Diagnostics)
+            {
+                if (diagnostic.JsonPath == expectedPath)
+                {
+                    found = true;
+                }
+            }
+            Assert.IsTrue(
+                found,
+                "no diagnostic at " + expectedPath + ": " + Describe(result.Diagnostics));
+        }
+
+        // SPEC §A2 P2 rows (OD-08): absent / explicit null / explicit empty /
+        // non-empty each round-trip exactly at every collection row.
+        [Test]
+        public void TopLevelCollectionsRoundTripEveryPresenceState()
+        {
+            AssertTopLevelPresence("tags", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence("tags", "\"tags\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence("tags", "\"tags\":[],", MemberPresence.Present, "[]");
+            AssertTopLevelPresence(
+                "tags", "\"tags\":[\"a\",\"b\"],", MemberPresence.Present, "[\"a\",\"b\"]");
+
+            AssertTopLevelPresence("inputs", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence("inputs", "\"inputs\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence("inputs", "\"inputs\":[],", MemberPresence.Present, "[]");
+            AssertTopLevelPresence(
+                "inputs",
+                "\"inputs\":[{\"id\":\"i\",\"type\":\"core.Json\",\"required\":true}],",
+                MemberPresence.Present,
+                "[{\"id\":\"i\",\"type\":\"core.Json\",\"required\":true}]");
+
+            AssertTopLevelPresence("outputs", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence("outputs", "\"outputs\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence("outputs", "\"outputs\":[],", MemberPresence.Present, "[]");
+            AssertTopLevelPresence(
+                "outputs",
+                "\"outputs\":[{\"id\":\"o\",\"from\":{\"node\":\"start\",\"port\":\"p\"}}],",
+                MemberPresence.Present,
+                "[{\"id\":\"o\",\"from\":{\"node\":\"start\",\"port\":\"p\"}}]");
+
+            AssertTopLevelPresence("dataEdges", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence(
+                "dataEdges", "\"dataEdges\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence(
+                "dataEdges", "\"dataEdges\":[],", MemberPresence.Present, "[]");
+            AssertTopLevelPresence(
+                "dataEdges",
+                "\"dataEdges\":[{\"from\":{\"node\":\"start\",\"port\":\"a\"}," +
+                "\"to\":{\"node\":\"start\",\"port\":\"b\"}}],",
+                MemberPresence.Present,
+                "[{\"from\":{\"node\":\"start\",\"port\":\"a\"}," +
+                "\"to\":{\"node\":\"start\",\"port\":\"b\"}}]");
+
+            AssertTopLevelPresence("inputBindings", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence(
+                "inputBindings", "\"inputBindings\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence(
+                "inputBindings", "\"inputBindings\":[],", MemberPresence.Present, "[]");
+            AssertTopLevelPresence(
+                "inputBindings",
+                "\"inputBindings\":[{\"fromInput\":\"i\",\"to\":{\"node\":\"start\",\"port\":\"b\"}}],",
+                MemberPresence.Present,
+                "[{\"fromInput\":\"i\",\"to\":{\"node\":\"start\",\"port\":\"b\"}}]");
+        }
+
+        // SPEC §A2 P2 rows (OD-08): title/description distinguish absent,
+        // explicit null and a present string — the empty string included.
+        [Test]
+        public void TopLevelScalarsRoundTripEveryPresenceState()
+        {
+            AssertTopLevelPresence("title", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence("title", "\"title\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence("title", "\"title\":\"\",", MemberPresence.Present, "\"\"");
+            AssertTopLevelPresence("title", "\"title\":\"T\",", MemberPresence.Present, "\"T\"");
+
+            AssertTopLevelPresence("description", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence(
+                "description", "\"description\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence(
+                "description", "\"description\":\"\",", MemberPresence.Present, "\"\"");
+            AssertTopLevelPresence(
+                "description", "\"description\":\"d\",", MemberPresence.Present, "\"d\"");
+        }
+
+        // SPEC §A2 P2 row (OD-08): the layout object itself distinguishes
+        // absent, explicit null and a present object; inside a present layout
+        // the nodes/notes members keep their existing contract.
+        [Test]
+        public void LayoutRoundTripsEveryPresenceState()
+        {
+            AssertTopLevelPresence("layout", "", MemberPresence.Absent, null);
+            AssertTopLevelPresence("layout", "\"layout\":null,", MemberPresence.Null, "null");
+            AssertTopLevelPresence(
+                "layout", "\"layout\":{\"nodes\":{},\"notes\":[]},",
+                MemberPresence.Present, "{\"nodes\":{},\"notes\":[]}");
+            AssertTopLevelPresence(
+                "layout",
+                "\"layout\":{\"nodes\":{\"start\":{\"x\":10.5,\"y\":-3.0}}," +
+                "\"notes\":[{\"id\":\"n1\",\"x\":1.5,\"y\":2.5,\"text\":\"t\"}]},",
+                MemberPresence.Present,
+                "{\"nodes\":{\"start\":{\"x\":10.5,\"y\":-3.0}}," +
+                "\"notes\":[{\"id\":\"n1\",\"x\":1.5,\"y\":2.5,\"text\":\"t\"}]}");
+        }
+
+        // SPEC §A2 P2 row (OD-08): the parameters object itself is a presence
+        // state — independent of the entries inside it, which keep their own
+        // absent/explicit-null contract.
+        [Test]
+        public void NodeParametersRoundTripEveryPresenceState()
+        {
+            var document = AssertNodePresence("", null, null, null);
+            Assert.AreEqual(MemberPresence.Absent, document.Nodes[0].ParametersPresence);
+
+            document = AssertNodePresence(",\"parameters\":null", "null", null, null);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].ParametersPresence);
+            Assert.AreEqual(0, document.Nodes[0].Parameters.Count);
+
+            document = AssertNodePresence(",\"parameters\":{}", "{}", null, null);
+            Assert.AreEqual(MemberPresence.Present, document.Nodes[0].ParametersPresence);
+            Assert.AreEqual(0, document.Nodes[0].Parameters.Count);
+
+            document = AssertNodePresence(
+                ",\"parameters\":{\"p\":null,\"q\":2}", "{\"p\":null,\"q\":2}", null, null);
+            Assert.AreEqual(MemberPresence.Present, document.Nodes[0].ParametersPresence);
+            Assert.AreEqual("null", document.Nodes[0].Parameters["p"].CanonicalText);
+        }
+
+        // SPEC §A2 P2 row (OD-08): node label distinguishes absent, explicit
+        // null and a present string.
+        [Test]
+        public void NodeLabelRoundTripsEveryPresenceState()
+        {
+            var document = AssertNodePresence("", null, null, null);
+            Assert.AreEqual(MemberPresence.Absent, document.Nodes[0].LabelPresence);
+
+            document = AssertNodePresence(",\"label\":null", null, "null", null);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].LabelPresence);
+            Assert.IsNull(document.Nodes[0].Label);
+
+            document = AssertNodePresence(",\"label\":\"\"", null, "\"\"", null);
+            Assert.AreEqual(MemberPresence.Present, document.Nodes[0].LabelPresence);
+            Assert.AreEqual("", document.Nodes[0].Label);
+        }
+
+        // SPEC §A2 P2 row (OD-08): the policy scalars carry per-member presence
+        // — absent, explicit null and a present integer — while the policy
+        // object itself is not a P2 member: explicit null collapses to absent
+        // and an empty object round-trips as an empty object.
+        [Test]
+        public void NodePolicyScalarsRoundTripEveryPresenceState()
+        {
+            var document = AssertNodePresence(",\"policy\":null", null, null, null);
+            Assert.IsNull(document.Nodes[0].Policy);
+
+            document = AssertNodePresence(",\"policy\":{}", null, null, "{}");
+            var policy = document.Nodes[0].Policy!;
+            Assert.IsNotNull(policy);
+            Assert.AreEqual(MemberPresence.Absent, policy.TimeoutSecondsPresence);
+            Assert.AreEqual(MemberPresence.Absent, policy.MaxAttemptsPresence);
+
+            document = AssertNodePresence(
+                ",\"policy\":{\"timeoutSeconds\":null}", null, null,
+                "{\"timeoutSeconds\":null}");
+            policy = document.Nodes[0].Policy!;
+            Assert.IsNull(policy.TimeoutSeconds);
+            Assert.AreEqual(MemberPresence.Null, policy.TimeoutSecondsPresence);
+            Assert.AreEqual(MemberPresence.Absent, policy.MaxAttemptsPresence);
+
+            document = AssertNodePresence(
+                ",\"policy\":{\"timeoutSeconds\":60,\"maxAttempts\":null}", null, null,
+                "{\"timeoutSeconds\":60,\"maxAttempts\":null}");
+            policy = document.Nodes[0].Policy!;
+            Assert.AreEqual(60, policy.TimeoutSeconds);
+            Assert.AreEqual(MemberPresence.Absent, policy.TimeoutSecondsPresence);
+            Assert.AreEqual(MemberPresence.Null, policy.MaxAttemptsPresence);
+
+            document = AssertNodePresence(
+                ",\"policy\":{\"maxAttempts\":3}", null, null, "{\"maxAttempts\":3}");
+            policy = document.Nodes[0].Policy!;
+            Assert.AreEqual(3, policy.MaxAttempts);
+            Assert.AreEqual(MemberPresence.Absent, policy.TimeoutSecondsPresence);
+            Assert.AreEqual(MemberPresence.Absent, policy.MaxAttemptsPresence);
+        }
+
+        // SPEC §A2 P2 rows (OD-08): input/output description members round-trip
+        // absent, explicit null and present strings per element.
+        [Test]
+        public void InputDescriptionRoundTripsEveryPresenceState()
+        {
+            AssertIoDescription(true, "", null, MemberPresence.Absent);
+            AssertIoDescription(true, ",\"description\":null", "null", MemberPresence.Null);
+            AssertIoDescription(true, ",\"description\":\"\"", "\"\"", MemberPresence.Present);
+            AssertIoDescription(
+                true, ",\"description\":\"note\"", "\"note\"", MemberPresence.Present);
+        }
+
+        [Test]
+        public void OutputDescriptionRoundTripsEveryPresenceState()
+        {
+            AssertIoDescription(false, "", null, MemberPresence.Absent);
+            AssertIoDescription(false, ",\"description\":null", "null", MemberPresence.Null);
+            AssertIoDescription(false, ",\"description\":\"\"", "\"\"", MemberPresence.Present);
+            AssertIoDescription(
+                false, ",\"description\":\"note\"", "\"note\"", MemberPresence.Present);
+        }
+
+        private static void AssertIoDescription(
+            bool input, string fragment, string? expectedRaw, MemberPresence presence)
+        {
+            var member = input ? "inputs" : "outputs";
+            var element = input
+                ? "{\"id\":\"i\",\"type\":\"core.Json\",\"required\":false" + fragment + "}"
+                : "{\"id\":\"o\",\"from\":{\"node\":\"start\",\"port\":\"p\"}" + fragment + "}";
+            var document = MustRead(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\",\"" + member +
+                "\":[" + element + "]," +
+                "\"nodes\":[{\"id\":\"start\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}");
+
+            // The record-carried marker records only the explicit-null
+            // distinction; the effective state still normalizes value-first.
+            var marker = input
+                ? document.Inputs[0].DescriptionPresence
+                : document.Outputs[0].DescriptionPresence;
+            var description = input
+                ? document.Inputs[0].Description
+                : document.Outputs[0].Description;
+            var effective = description is not null
+                ? MemberPresence.Present
+                : marker == MemberPresence.Null ? MemberPresence.Null : MemberPresence.Absent;
+            Assert.AreEqual(presence, effective, member + "[0].description");
+            Assert.AreNotEqual(MemberPresence.Present, marker,
+                "the marker records only the explicit-null distinction");
+
+            var written = WorkflowSerializer.Write(document);
+            var writtenElement = (JObject)((JArray)JObject.Parse(written)[member]!)[0]!;
+            AssertWrittenValue(writtenElement, "description", expectedRaw);
+
+            var reparsed = MustRead(written);
+            Assert.AreEqual(document, reparsed, member + " read→write→read");
+            Assert.AreEqual(
+                written, WorkflowSerializer.Write(reparsed),
+                member + " write→read→write must be byte-identical");
+        }
+
+        // A document exercising several P2 states at once — null scalars, an
+        // empty array, an explicit-empty parameters object, a mixed policy and
+        // a non-empty collection — keeps every state through write→read→write.
+        [Test]
+        public void CombinedPresenceStatesRoundTripByteIdentically()
+        {
+            const string json =
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"title\":null,\"description\":\"d\",\"tags\":[]," +
+                "\"inputs\":[{\"id\":\"i\",\"type\":\"core.Json\",\"required\":false," +
+                "\"description\":null}]," +
+                "\"nodes\":[{\"id\":\"start\",\"operation\":\"core.start\",\"version\":1," +
+                "\"parameters\":{},\"label\":null," +
+                "\"policy\":{\"timeoutSeconds\":60,\"maxAttempts\":null}}]," +
+                "\"controlEdges\":[],\"dataEdges\":null," +
+                "\"layout\":{\"nodes\":{\"start\":{\"x\":0.5,\"y\":1.5}},\"notes\":[]}}";
+
+            var written = WorkflowSerializer.Write(MustRead(json));
+            Assert.AreEqual(written, WorkflowSerializer.Write(MustRead(written)));
+        }
+
+        // SPEC §A2/OD-08: an explicit null at a P1 position — a member whose
+        // schema type does not admit null — stays a diagnostic and never
+        // becomes a presence state.
+        [Test]
+        public void ExplicitNullAtP1PositionsStaysDiagnostic()
+        {
+            AssertReadFails(
+                "{\"schemaVersion\":null,\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.schemaVersion");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":null," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.id");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"nodes\":null," +
+                "\"controlEdges\":[]}",
+                "$.nodes");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":null}",
+                "$.controlEdges");
+            AssertReadFails(
+                DocumentWithNodes("{\"id\":null,\"operation\":\"core.start\",\"version\":1}"),
+                "$.nodes[0].id");
+            AssertReadFails(
+                DocumentWithNodes("{\"id\":\"s\",\"operation\":null,\"version\":1}"),
+                "$.nodes[0].operation");
+            AssertReadFails(
+                DocumentWithNodes("{\"id\":\"s\",\"operation\":\"core.start\",\"version\":null}"),
+                "$.nodes[0].version");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"inputs\":[{\"id\":null,\"type\":\"core.Json\",\"required\":false}]," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.inputs[0].id");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"inputs\":[{\"id\":\"i\",\"type\":null,\"required\":false}]," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.inputs[0].type");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"inputs\":[{\"id\":\"i\",\"type\":\"core.Json\",\"required\":null}]," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.inputs[0].required");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"outputs\":[{\"id\":\"o\",\"from\":null}]," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.outputs[0].from");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[{\"from\":null,\"to\":\"s\"}]}",
+                "$.controlEdges[0].from");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]," +
+                "\"dataEdges\":[{\"from\":{\"node\":\"s\",\"port\":null}," +
+                "\"to\":{\"node\":\"s\",\"port\":\"b\"}}]}",
+                "$.dataEdges[0].from.port");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]," +
+                "\"inputBindings\":[{\"fromInput\":null," +
+                "\"to\":{\"node\":\"s\",\"port\":\"b\"}}]}",
+                "$.inputBindings[0].fromInput");
+        }
+
+        // SPEC §A4/§A2: controlEdges[].fromPort is the canonical P3 member —
+        // the contract deliberately collapses omitted ≡ "next" — so an
+        // explicit null collapses to the same default exactly as before; it is
+        // not a presence state and was never a diagnostic.
+        [Test]
+        public void NullFromPortNormalizesToTheNextDefault()
+        {
+            var document = MustRead(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[{\"from\":\"s\",\"to\":\"s\",\"fromPort\":null}]}");
+
+            Assert.AreEqual("next", document.ControlEdges[0].FromPort);
+            var written = WorkflowSerializer.Write(document);
+            AssertWrittenValue(
+                (JObject)((JArray)JObject.Parse(written)["controlEdges"]!)[0]!,
+                "fromPort", null);
+        }
+
+        // SPEC §A2/OD-08: a member that is neither absent nor the JSON literal
+        // null must decode as its declared kind — a wrong-kind token at a P2
+        // position is a format error, never read as absent.
+        [Test]
+        public void WrongKindAtP2PositionsFailsLoad()
+        {
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"title\":2," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.title");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"tags\":5," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.tags");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"inputs\":{}," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.inputs");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"dataEdges\":\"x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.dataEdges");
+            AssertReadFails(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.x\",\"layout\":\"x\"," +
+                "\"nodes\":[{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                "$.layout");
+            AssertReadFails(
+                DocumentWithNodes(
+                    "{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1," +
+                    "\"parameters\":7}"),
+                "$.nodes[0].parameters");
+            AssertReadFails(
+                DocumentWithNodes(
+                    "{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1," +
+                    "\"label\":[1]}"),
+                "$.nodes[0].label");
+            AssertReadFails(
+                DocumentWithNodes(
+                    "{\"id\":\"s\",\"operation\":\"core.start\",\"version\":1," +
+                    "\"policy\":{\"timeoutSeconds\":\"x\"}}"),
+                "$.nodes[0].policy.timeoutSeconds");
         }
 
         // ── OW-WF-001: not parseable as JSON ────────────────────────────────────

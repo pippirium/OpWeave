@@ -168,13 +168,23 @@ namespace OpWeave.UnityAdapter.Tests
             // fixture: the default binding reads OpWeaveRunnerHost.Current
             // — null without Install — and fails closed, while the real
             // production binding resolves the executing Run's accepted
-            // settings snapshot (SPEC §H4.1). script.create's codePaths
-            // scope the write to the matrix folder only.
+            // settings snapshot (SPEC §H4.1). The ?? fixture.AllowedPaths
+            // fallback is the same one RunnerHostFixture and
+            // SameSessionHost wire their requirement evaluator with: a
+            // same-session recovery host drives steps for a Run the
+            // arranging host still holds — and a never-started Run sits
+            // Queued there, outside ActiveRunAllowedPaths's active window,
+            // so the stale host reports null where the fixture's own
+            // declared set (the very set the Run's accept validated) must
+            // stand in. script.create's codePaths scope the write to the
+            // matrix folder only.
             Reg(fixture, new MoveAssetOperation(
-                    () => fixture.Host.ActiveRunAllowedPaths), 'p');
+                    () => fixture.Host.ActiveRunAllowedPaths ??
+                        fixture.AllowedPaths), 'p');
             Reg(fixture, new CopyAssetOperation(), 'q');
             Reg(fixture, new DeleteAssetOperation(
-                    () => fixture.Host.ActiveRunAllowedPaths), 'r');
+                    () => fixture.Host.ActiveRunAllowedPaths ??
+                        fixture.AllowedPaths), 'r');
             Reg(fixture, new CreateScriptFromTemplateOperation(), 's');
             Reg(fixture, new CreateScriptOperation(
                     () => new[] { Folder + "/" }), 't');
@@ -505,25 +515,150 @@ namespace OpWeave.UnityAdapter.Tests
                         "journal flush failed: " + Describe(flushed.Diagnostics));
                     return;
                 }
-                Assert.AreEqual(
-                    RunState.Running, state,
+                // A re-attached never-started Run sits at its Queued
+                // position — SPEC §F4 adopts a Queued Run without
+                // resuming it, so the first Tick's start gate dequeues
+                // it; Queued is a legitimate transient here.
+                Assert.IsTrue(
+                    state is RunState.Running or RunState.Queued,
                     "the resumed Run left Running without parking or " +
-                    "NeedsReview; journal: " + string.Join(" | ", lines));
+                    "NeedsReview (was " + state + "); journal: " +
+                    string.Join(" | ", lines));
                 Tick(fixture);
             }
             Assert.Fail("the resumed Run never settled; journal: " +
                 string.Join(" | ", Lines(fixture.Root, runId)));
         }
 
+        // The host-driven form of Settle for the T-W4.6-14 same-session
+        // host (the domain-reload boundary rebuilds the host, not the
+        // fixture). waitStep selects the step_waiting index that counts as
+        // parked: 1 for the hold, 0 for an Operation's own wait; -1
+        // accepts either — a waitable re-parks at its own wait, an
+        // immediate Operation continues to the hold's. The clock-owning
+        // fixture comes along because a Waiting step's next poll is due
+        // PollIntervalMs after the last tick — the fake clock must advance
+        // before each tick exactly as Tick(fixture) does, or a gated wait
+        // never fires and the Run never settles.
+        internal static void Settle(
+            OpWeaveRunnerHost host, RunnerHostFixture fixture,
+            string root, string runId, int waitStep = 1)
+        {
+            var journal = RunnerHostFixture.JournalPath(root, runId);
+            for (var i = 0; i < 40; i++)
+            {
+                var state = host.Coordinator.StateOf(runId);
+                if (state == RunState.NeedsReview)
+                {
+                    return;
+                }
+                var lines = File.Exists(journal)
+                    ? File.ReadAllLines(journal)
+                    : Array.Empty<string>();
+                if (lines.Length != 0 &&
+                    lines[lines.Length - 1].Contains("\"type\":\"step_waiting\"") &&
+                    (waitStep < 0 || lines[lines.Length - 1].Contains(
+                        "\"step\":" + waitStep)))
+                {
+                    var flushed = host.FlushJournal();
+                    Assert.IsTrue(flushed.Ok,
+                        "journal flush failed: " + Describe(flushed.Diagnostics));
+                    return;
+                }
+                // A re-attached never-started Run sits at its Queued
+                // position — SPEC §F4 adopts a Queued Run without
+                // resuming it, so the first Tick's start gate dequeues
+                // it; Queued is a legitimate transient here.
+                Assert.IsTrue(
+                    state is RunState.Running or RunState.Queued,
+                    "the resumed Run left Running without parking or " +
+                    "NeedsReview (was " + state + "); journal: " +
+                    string.Join(" | ", lines));
+                fixture.Clock.Advance(TimeSpan.FromSeconds(1));
+                var tick = host.Tick();
+                Assert.IsTrue(tick.Ok,
+                    "tick failed: " + Describe(tick.Diagnostics));
+            }
+            Assert.Fail("the resumed Run never settled; journal: " +
+                string.Join(" | ", Lines(root, runId)));
+        }
+
+        // The host-driven form of the recovery pass for the same-session
+        // host — identical checks to Recover(fixture).
+        internal static RunRecoveryReport Recover(
+            OpWeaveRunnerHost host)
+        {
+            var recovered = host.RecoverRuns();
+            Assert.IsTrue(recovered.Ok,
+                "recovery failed: " + Describe(recovered.Diagnostics));
+            Assert.IsNotNull(recovered.Value);
+            Assert.IsTrue(recovered.Value!.ExclusionHeld,
+                "the recovery pass holds the exclusion");
+            return recovered.Value!;
+        }
+
+        // Host-driven verdict assertions for the same-session rows — the
+        // same journal facts AssertReexecuted/AssertAdopted/
+        // AssertNeedsReview check, read off a host rather than a fixture.
+        internal static void AssertReexecuted(
+            string root, OpWeaveRunnerHost host, string runId, string because)
+        {
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHas(root, runId, "\"type\":\"run_resumed\""),
+                because + ": the NotApplied verdict resumes the Run; journal: " +
+                string.Join(" | ", Lines(root, runId)));
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHasAll(
+                    root, runId, "\"type\":\"step_succeeded\"", "\"step\":0"),
+                because + ": the re-executed step reaches step_succeeded{0}");
+            Assert.AreEqual(
+                RunState.Running, host.Coordinator.StateOf(runId),
+                because + ": the re-executed Run must re-park at the hold");
+        }
+
+        internal static void AssertAdopted(
+            string root, OpWeaveRunnerHost host, string runId, string because)
+        {
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHasAll(
+                    root, runId, "\"type\":\"step_succeeded\"", "\"step\":0",
+                    "\"reconciled\":true"),
+                because + ": the held evidence row is adopted step_succeeded " +
+                "reconciled:true; journal: " + string.Join(" | ", Lines(root, runId)));
+            Assert.AreEqual(
+                RunState.Running, host.Coordinator.StateOf(runId),
+                because + ": the adopted Run must continue to the parked hold");
+        }
+
+        internal static void AssertNeedsReview(
+            string root, OpWeaveRunnerHost host, string runId, string because)
+        {
+            Assert.AreEqual(
+                RunState.NeedsReview, host.Coordinator.StateOf(runId),
+                because + " must end NeedsReview; journal: " +
+                string.Join(" | ", Lines(root, runId)));
+            Assert.IsFalse(
+                RunnerHostFixture.JournalHas(root, runId, "\"type\":\"run_resumed\""),
+                because + ": a review-needed resume never journals run_resumed");
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHasAll(
+                    root, runId, "\"type\":\"step_needs_review\"", "\"step\":0"),
+                because + ": the Unknown verdict is journaled step_needs_review");
+        }
+
         // Accepts [step -> hold] and ticks: step 0 executes and the Run
         // parks mid-flight — at the hold's step_waiting{step:1}, or at the
         // Operation's own step_waiting{step:0} for waitable package steps.
-        internal static string Park(RunnerHostFixture fixture, MatrixOp op)
+        // idempotency is the PlanStep's declared policy — Reconcilable for
+        // the §F5 matrix, Idempotent for the T-W4.6-14 generic rows.
+        internal static string Park(
+            RunnerHostFixture fixture, MatrixOp op,
+            Idempotency idempotency = Idempotency.Reconcilable)
         {
             var steps = new[]
             {
                 Step(0, "s", op.OpId, op.Seed, next: 1,
-                    idempotency: Idempotency.Reconcilable,
+                    idempotency: idempotency,
                     inputs: op.Inputs(), outputTypes: op.Outputs),
                 Step(1, "h", HoldOp, '4', next: -1,
                     idempotency: Idempotency.Idempotent),
@@ -768,14 +903,44 @@ namespace OpWeave.UnityAdapter.Tests
 
         // The per-key plan inputs of the restart arrange — identical to the
         // in-domain spec table (the child's session can build every Ref a
-        // parked plan needs).
+        // parked plan needs). baseFolder scopes the key's input and product
+        // paths: the arrange-fault child parks several Runs of the same key
+        // — one per fault cell — inside one Editor session, and a
+        // never-overwrite product left at a shared Folder/key path makes
+        // the next cell's create target occupied (OW-UNITY-005), so each
+        // fault entry arranges under its own Folder/<key--fault>.
         private static Constant Cst(string json) =>
             new Constant(RunnerHostFixture.Json(json));
 
-        internal static (PlanStep[] steps, Action<string>? bind) ArrangeSteps(
-            string key, string dep)
+        // The C# type name a script-producing cell writes: the folder's
+        // last segment IS the cell identity (Folder/<key> for the §F5
+        // matrix, Folder/<key>--<fault> for a fault cell), and every
+        // cell of the same script Operation shares one Editor project's
+        // global namespace — two cells emitting the same class name
+        // leave the project uncompilable (CS0101), and the next child
+        // Editor then aborts at startup before writing its verdicts.
+        // Folding the cell segment into the name keeps each cell's type
+        // unique; script.template's file name is the class name itself.
+        private static string CellTypeName(string prefix, string folder)
         {
-            var folder = Folder + "/" + key;
+            var segment = folder.Substring(folder.LastIndexOf('/') + 1);
+            var name = new StringBuilder(prefix);
+            foreach (var part in segment.Split('.', '-'))
+            {
+                if (part.Length == 0)
+                {
+                    continue;
+                }
+                name.Append(char.ToUpperInvariant(part[0]));
+                name.Append(part.Substring(1));
+            }
+            return name.ToString();
+        }
+
+        internal static (PlanStep[] steps, Action<string>? bind) ArrangeSteps(
+            string key, string dep, string? baseFolder = null)
+        {
+            var folder = baseFolder ?? Folder + "/" + key;
             switch (key)
             {
                 case "scene.create":
@@ -1046,6 +1211,11 @@ namespace OpWeave.UnityAdapter.Tests
                     }, null);
                 }
                 case "script.template":
+                {
+                    // The template's file name is the class name — the
+                    // per-cell type CellTypeName derives (see above), so
+                    // coexisting cells never define one class twice.
+                    var cls = CellTypeName("Atf07MTemplate", folder);
                     EnsureFolder(folder);
                     return (new[]
                     {
@@ -1055,7 +1225,7 @@ namespace OpWeave.UnityAdapter.Tests
                             inputs: new Dictionary<string, InputSource>
                             {
                                 ["template"] = Cst("\"mono_behaviour\""),
-                                ["className"] = Cst("\"Atf07MTemplate\""),
+                                ["className"] = Cst("\"" + cls + "\""),
                                 ["folder"] = Cst("\"" + folder + "\""),
                             },
                             outputTypes: new Dictionary<string, string>
@@ -1064,7 +1234,12 @@ namespace OpWeave.UnityAdapter.Tests
                                 ["typeName"] = "unity.TypeName",
                             }),
                     }, null);
+                }
                 case "script.create":
+                {
+                    // File name and class name are the same per-cell
+                    // type — script.template's note above.
+                    var cls = CellTypeName("Atf07MCreated", folder);
                     EnsureFolder(folder);
                     return (new[]
                     {
@@ -1072,13 +1247,14 @@ namespace OpWeave.UnityAdapter.Tests
                             idempotency: Idempotency.Reconcilable,
                             inputs: new Dictionary<string, InputSource>
                             {
-                                ["path"] = Cst("\"" + folder + "/Atf07MCreated.cs\""),
+                                ["path"] = Cst("\"" + folder + "/" + cls + ".cs\""),
                                 ["content"] = new Constant(JsonValue.From(
-                                    new JValue("public sealed class Atf07MCreated {}\n"))),
+                                    new JValue("public sealed class " + cls + " {}\n"))),
                             },
                             outputTypes: new Dictionary<string, string>
                                 { ["script"] = "unity.AssetRef<unity.MonoScript>" }),
                     }, null);
+                }
                 case "package.add":
                     return (new[]
                     {
@@ -1104,5 +1280,566 @@ namespace OpWeave.UnityAdapter.Tests
             }
             throw new ArgumentOutOfRangeException(nameof(key), key);
         }
+
+        // ── T-W4.6-14: the Idempotent/Waitable mutation set ────────────
+        //
+        // The generic interruption matrix's second half: the eleven
+        // Idempotent mutation Operations (SPEC §I) the §F5 six-case table
+        // does not reach — every one re-executes on a bare step_started
+        // tail (Idempotent is the author's re-execution contract, so no
+        // Reconcile ever runs) and every resume is a poll continuation —
+        // never a duplicate artifact, never a false Completed.
+        // unity.script.compile's rows live with T-W4.6-15's compile-boundary
+        // machinery; this table covers the other eleven.
+
+        internal static readonly string[] IdempotentKeys =
+        {
+            "scene.open", "scene.save", "scene.close",
+            "go.set_parent", "transform.set", "property.set",
+            "prefab.apply_overrides", "prefab.revert_overrides",
+            "asset.create_folder", "asset.save_all",
+            "asset.import",
+        };
+
+        // The fault-injection coverage manifest names shipped Operation
+        // ids ("unity.gameobject.set_parent"); every matrix harness names
+        // the shorter keys ("go.set_parent"). The mapping is the identity
+        // except for the six keys whose manifest segment differs.
+        internal static string MatrixKey(string manifestId) =>
+            manifestId.Substring("unity.".Length) switch
+            {
+                "gameobject.create" => "go.create",
+                "gameobject.delete" => "go.delete",
+                "gameobject.set_parent" => "go.set_parent",
+                "prefab.create_from_gameobject" => "prefab.create_from",
+                "asset.create_scriptable_object" => "asset.create_so",
+                "script.create_from_template" => "script.template",
+                var shortName => shortName,
+            };
+
+        // asset.import's deterministic wait seam: the gate file under the
+        // probe dir holds every injected step_waiting until a suite (or the
+        // verify child) releases it — the waitable resume row that proves
+        // Poll continuation without an asynchronous-import race.
+        internal static string ImportGatePath =>
+            Path.Combine(ProbeDir, "import.gate");
+
+        internal static void ArmImportGate() =>
+            File.WriteAllText(ImportGatePath, "go\n", Utf8);
+
+        internal static void ClearImportGate()
+        {
+            if (File.Exists(ImportGatePath))
+            {
+                File.Delete(ImportGatePath);
+            }
+        }
+
+        private sealed class ImportGateCondition : IWaitCondition
+        {
+            private readonly string _path;
+
+            internal ImportGateCondition(string path) => _path = path;
+
+            public WaitStatus Check(JsonValue token) =>
+                File.Exists(_path)
+                    ? WaitStatus.Done()
+                    : WaitStatus.Pending(token);
+        }
+
+        // The 11 Idempotent mutation Operations plus the hold — package
+        // views are irrelevant here but RegisterAll already covers the
+        // Reconcilable set for the suites that register both.
+        // importGatePath overrides the gate file a Waitable asset.import
+        // parks on: the in-domain suites use the probe-dir default, the
+        // process children a path under the job directory (the clone's
+        // Library does not carry the parent's file).
+        internal static void RegisterIdempotent(
+            RunnerHostFixture fixture, string? importGatePath = null)
+        {
+            Reg(fixture, new OpenSceneOperation(), 'w');
+            Reg(fixture, new SaveSceneOperation(), 'x');
+            Reg(fixture, new CloseSceneOperation(), 'y');
+            Reg(fixture, new GameObjectSetParentOperation(), 'z');
+            Reg(fixture, new TransformSetOperation(), '1');
+            Reg(fixture, new PropertySetOperation(), '3');
+            Reg(fixture, new PrefabApplyOverridesOperation(), '5');
+            Reg(fixture, new PrefabRevertOverridesOperation(), '6');
+            Reg(fixture, new CreateFolderOperation(), '7');
+            Reg(fixture, new SaveAllOperation(), '8');
+            Reg(fixture, new ImportAssetOperation(
+                    static p => AssetDatabase.ImportAsset(
+                        p, ImportAssetOptions.ForceUpdate),
+                    static p => File.Exists(Disk(p)),
+                    static p => AssetDatabase.LoadMainAssetAtPath(p),
+                    new ImportGateCondition(
+                        importGatePath ?? ImportGatePath)), '9');
+            Reg(fixture,
+                new RunnerHostFixture.ControlledWaitableOperation(HoldOp), '4');
+        }
+
+        // The domain-reload boundary of the restart-mode axis: a rebuilt
+        // in-memory host over the same store carrying the SAME Editor
+        // session id — every projection is rebuilt from the journal while
+        // session-bound evidence stays provable, exactly the §F4 semantics
+        // of a reload that never crosses sessions.
+        internal static OpWeaveRunnerHost SameSessionHost(
+            RunnerHostFixture fixture) =>
+            new OpWeaveRunnerHost(
+                fixture.Root,
+                fixture.SessionId,
+                fixture.Clock,
+                fixture.Editor,
+                () => fixture.LoadSettings(),
+                () => fixture.Snapshot(),
+                host => new RequirementEvaluatorAdapter(
+                    fixture.LiveRequirements
+                        ? new EditorRequirementEvaluator(
+                            () => host.ActiveRunAllowedPaths ??
+                                fixture.AllowedPaths)
+                        : new EditorRequirementEvaluator(
+                            fixture.Editor,
+                            fixture.Probe,
+                            () => host.ActiveRunAllowedPaths ??
+                                fixture.AllowedPaths,
+                            guid => fixture.GuidPaths.TryGetValue(
+                                guid, out var p) ? p : "",
+                            path => fixture.LoadedScenes.Contains(path),
+                            _ => false,
+                            (_, _) => false)),
+                EditorUndoScope.Open,
+                () => fixture.OpWeaveBusy,
+                () => fixture.IsBatchMode,
+                50,
+                fixture.ExtraGates,
+                fixture.ReleaseDispatcher,
+                debugLogging: () =>
+                    fixture.LoadSettings() is { Ok: true, Value: { } s } &&
+                        s.DebugLogging,
+                monotonicTimerFactory: fixture.MonotonicTimerFactory,
+                captureEnvironment: TestEnvironment.Capture);
+
+        // The per-Operation spec table of the Idempotent set — the same
+        // MatrixOp shape the §F5 cases drive, but the declared policy makes
+        // every interruption verdict uniform: a bare step_started tail is
+        // always re-executed (Reexec), and Applied/Unapply describe the
+        // world assertions proving exactly-once, never-duplicated effects.
+        internal static MatrixOp MutSpec(string key)
+        {
+            switch (key)
+            {
+                case "scene.open":
+                {
+                    var path = P(key, "Opened.unity");
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = OpenSceneOperation.OperationId,
+                        Seed = 'w',
+                        Prep = () =>
+                        {
+                            EnsureFolder(
+                                Path.GetDirectoryName(path)!.Replace('\\', '/'));
+                            var s = EditorSceneManager.NewScene(
+                                NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                            EditorSceneManager.SaveScene(s, path);
+                            EditorSceneManager.CloseScene(s, true);
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["path"] = Cst("\"" + path + "\""),
+                            ["mode"] = Cst("\"additive\""),
+                        },
+                        Outputs = Out(("scene", "unity.SceneRef")),
+                        Applied = () => Assert.IsTrue(
+                            SceneManager.GetSceneByPath(path).isLoaded,
+                            "scene.open did not load its scene"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () =>
+                        {
+                            var s = SceneManager.GetSceneByPath(path);
+                            if (s.isLoaded)
+                            {
+                                EditorSceneManager.CloseScene(s, true);
+                            }
+                        },
+                        AfterC1 = () => Assert.IsTrue(
+                            SceneManager.GetSceneByPath(path).isLoaded,
+                            "the re-executed scene.open loaded its scene"),
+                    };
+                }
+                case "scene.save":
+                {
+                    var path = P(key, "ToSave.unity");
+                    Scene target = default;
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = SaveSceneOperation.OperationId,
+                        Seed = 'x',
+                        Prep = () =>
+                        {
+                            EnsureFolder(
+                                Path.GetDirectoryName(path)!.Replace('\\', '/'));
+                            target = EditorSceneManager.NewScene(
+                                NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                            EditorSceneManager.SaveScene(target, path);
+                            EditorSceneManager.MarkSceneDirty(target);
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["scene"] = Cst(
+                                "{\"kind\":\"scene\",\"path\":\"" + path +
+                                "\",\"guid\":\"" +
+                                AssetDatabase.AssetPathToGUID(path) + "\"}"),
+                        },
+                        Outputs = Out(("scene", "unity.SceneRef")),
+                        Applied = () => Assert.IsFalse(
+                            target.isDirty, "scene.save left the scene dirty"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () => EditorSceneManager.MarkSceneDirty(target),
+                        AfterC1 = () => Assert.IsFalse(
+                            target.isDirty,
+                            "the re-executed scene.save saved once more"),
+                    };
+                }
+                case "scene.close":
+                {
+                    var path = P(key, "ToClose.unity");
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = CloseSceneOperation.OperationId,
+                        Seed = 'y',
+                        Prep = () =>
+                        {
+                            EnsureFolder(
+                                Path.GetDirectoryName(path)!.Replace('\\', '/'));
+                            var s = EditorSceneManager.NewScene(
+                                NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                            EditorSceneManager.SaveScene(s, path);
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["scene"] = Cst(
+                                "{\"kind\":\"scene\",\"path\":\"" + path +
+                                "\",\"guid\":\"" +
+                                AssetDatabase.AssetPathToGUID(path) + "\"}"),
+                        },
+                        Applied = () => Assert.IsFalse(
+                            SceneManager.GetSceneByPath(path).isLoaded,
+                            "scene.close left the scene loaded"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () =>
+                        {
+                            if (!SceneManager.GetSceneByPath(path).isLoaded)
+                            {
+                                EditorSceneManager.OpenScene(
+                                    path, OpenSceneMode.Additive);
+                            }
+                        },
+                        AfterC1 = () => Assert.IsFalse(
+                            SceneManager.GetSceneByPath(path).isLoaded,
+                            "the re-executed scene.close closed once more"),
+                    };
+                }
+                case "go.set_parent":
+                {
+                    const string childName = "Atf07MMutChild";
+                    const string parentName = "Atf07MMutParent";
+                    return new MatrixOp
+                    {
+                        Key = key,
+                        OpId = GameObjectSetParentOperation.OperationId,
+                        Seed = 'z',
+                        Prep = () =>
+                        {
+                            new GameObject(parentName);
+                            new GameObject(childName);
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["target"] = new Constant(new RefResolver().ToRef(
+                                FindByName(childName)!, "unity.GameObjectRef")),
+                            ["parent"] = new Constant(new RefResolver().ToRef(
+                                FindByName(parentName)!, "unity.GameObjectRef")),
+                        },
+                        Outputs = Out(("gameObject", "unity.GameObjectRef")),
+                        Applied = () => Assert.AreEqual(
+                            FindByName(parentName),
+                            FindByName(childName)!.transform.parent?.gameObject,
+                            "go.set_parent did not reparent"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () =>
+                            FindByName(childName)!.transform.SetParent(null),
+                        AfterC1 = () => Assert.AreEqual(
+                            1, CountByName(childName),
+                            "no duplicate child object"),
+                    };
+                }
+                case "transform.set":
+                {
+                    const string name = "Atf07MMutTransform";
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = TransformSetOperation.OperationId,
+                        Seed = '1',
+                        Prep = () => new GameObject(name),
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["target"] = new Constant(new RefResolver().ToRef(
+                                FindByName(name)!, "unity.GameObjectRef")),
+                            ["position"] = Cst("{\"x\":3,\"y\":2,\"z\":1}"),
+                            ["space"] = Cst("\"world\""),
+                        },
+                        Outputs = Out(),
+                        Applied = () => Assert.AreEqual(
+                            3f, FindByName(name)!.transform.position.x, 0.001f,
+                            "transform.set did not move the target"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () => FindByName(name)!.transform.position =
+                            Vector3.zero,
+                        AfterC1 = () => Assert.AreEqual(
+                            3f, FindByName(name)!.transform.position.x, 0.001f,
+                            "the re-executed transform.set holds the position"),
+                    };
+                }
+                case "property.set":
+                {
+                    const string name = "Atf07MMutProp";
+                    const string renamed = "Atf07MMutPropSet";
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = PropertySetOperation.OperationId,
+                        Seed = '3',
+                        Prep = () => new GameObject(name),
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["target"] = new Constant(new RefResolver().ToRef(
+                                FindByName(name)!, "unity.GameObjectRef")),
+                            ["propertyPath"] = Cst("\"m_Name\""),
+                            ["value"] = Cst("\"" + renamed + "\""),
+                        },
+                        Outputs = Out(),
+                        Applied = () => Assert.IsNotNull(
+                            FindByName(renamed), "property.set did not rename"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () =>
+                            FindByName(renamed)!.name = name,
+                        AfterC1 = () => Assert.AreEqual(
+                            1, CountByName(renamed),
+                            "no duplicate — one renamed object"),
+                    };
+                }
+                case "prefab.apply_overrides":
+                {
+                    const string name = "Atf07MMutApply";
+                    // SaveAsPrefabAsset names the saved prefab ROOT after
+                    // the destination file (PrefabContentFingerprint), so
+                    // the file basename must equal the instance name —
+                    // an instance from it carries the file's name and
+                    // FindByName(name) is the lookup the lambdas use.
+                    // The override is an added Component — the instance
+                    // root's transform position/rotation and root name are
+                    // Unity's "default overrides" that ApplyPrefabInstance
+                    // and RevertPrefabInstance explicitly never touch, so
+                    // a position arrange would leave both Operations with
+                    // nothing real to do.
+                    var prefabPath = P(key, name + ".prefab");
+                    return new MatrixOp
+                    {
+                        Key = key,
+                        OpId = PrefabApplyOverridesOperation.OperationId,
+                        Seed = '5',
+                        Prep = () =>
+                        {
+                            CreatePrefab(prefabPath, name);
+                            var inst = (GameObject)PrefabUtility
+                                .InstantiatePrefab(
+                                    AssetDatabase.LoadAssetAtPath<GameObject>(
+                                        prefabPath));
+                            inst.AddComponent<BoxCollider>();
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["instance"] = new Constant(new RefResolver().ToRef(
+                                FindByName(name)!, "unity.PrefabInstanceRef")),
+                        },
+                        Outputs = Out(("prefab", "unity.PrefabAssetRef")),
+                        Applied = () => Assert.IsNotNull(
+                            AssetDatabase.LoadAssetAtPath<GameObject>(
+                                prefabPath).GetComponent<BoxCollider>(),
+                            "apply_overrides did not write back"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        // The unapplied world = the asset without the
+                        // write-back: a contents round-trip strips the
+                        // applied Component off the Prefab (the instance's
+                        // linkage survives the reload), then the added
+                        // Component is restored on the instance itself —
+                        // whether the asset edit already made it an
+                        // override again or removed it outright, the
+                        // pre-state holds exactly: no Component in the
+                        // asset, one added Component on the instance.
+                        Unapply = () =>
+                        {
+                            var contents =
+                                PrefabUtility.LoadPrefabContents(prefabPath);
+                            var collider =
+                                contents.GetComponent<BoxCollider>();
+                            if (collider != null)
+                            {
+                                UnityEngine.Object.DestroyImmediate(collider);
+                            }
+                            PrefabUtility.SaveAsPrefabAsset(
+                                contents, prefabPath);
+                            PrefabUtility.UnloadPrefabContents(contents);
+                            var inst = FindByName(name)!;
+                            if (inst.GetComponent<BoxCollider>() == null)
+                            {
+                                inst.AddComponent<BoxCollider>();
+                            }
+                        },
+                        AfterC1 = () => Assert.IsNotNull(
+                            AssetDatabase.LoadAssetAtPath<GameObject>(
+                                prefabPath).GetComponent<BoxCollider>(),
+                            "the re-executed apply_overrides wrote back once"),
+                    };
+                }
+                case "prefab.revert_overrides":
+                {
+                    const string name = "Atf07MMutRevert";
+                    // Same SaveAsPrefabAsset rule as apply_overrides:
+                    // the saved root takes the FILE's name, so the file
+                    // is named for the instance the lambdas look up — and
+                    // the same added-Component override: the root's
+                    // transform is a default override RevertPrefabInstance
+                    // never reverts, so the arranged override must be one
+                    // the Operation can really undo.
+                    var prefabPath = P(key, name + ".prefab");
+                    return new MatrixOp
+                    {
+                        Key = key,
+                        OpId = PrefabRevertOverridesOperation.OperationId,
+                        Seed = '6',
+                        Prep = () =>
+                        {
+                            CreatePrefab(prefabPath, name);
+                            var inst = (GameObject)PrefabUtility
+                                .InstantiatePrefab(
+                                    AssetDatabase.LoadAssetAtPath<GameObject>(
+                                        prefabPath));
+                            inst.AddComponent<BoxCollider>();
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["instance"] = new Constant(new RefResolver().ToRef(
+                                FindByName(name)!, "unity.PrefabInstanceRef")),
+                        },
+                        Outputs = Out(("instance", "unity.PrefabInstanceRef")),
+                        Applied = () => Assert.IsNull(
+                            FindByName(name)!.GetComponent<BoxCollider>(),
+                            "revert_overrides did not reset the instance"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        // The pre-state restored: the reverted instance
+                        // carries the added Component again, ready for
+                        // the re-executed revert to remove once more.
+                        Unapply = () =>
+                            FindByName(name)!.AddComponent<BoxCollider>(),
+                        AfterC1 = () => Assert.IsNull(
+                            FindByName(name)!.GetComponent<BoxCollider>(),
+                            "the re-executed revert_overrides left an " +
+                            "added Component behind"),
+                    };
+                }
+                case "asset.create_folder":
+                {
+                    var path = P(key, "Made");
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = CreateFolderOperation.OperationId,
+                        Seed = '7',
+                        Prep = () => EnsureFolder(
+                            Path.GetDirectoryName(path)!.Replace('\\', '/')),
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["path"] = Cst("\"" + path + "\""),
+                        },
+                        Outputs = Out(("path", "unity.AssetPath")),
+                        Applied = () => Assert.IsTrue(
+                            AssetDatabase.IsValidFolder(path),
+                            "create_folder did not create the folder"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () => AssetDatabase.DeleteAsset(path),
+                        AfterC1 = () => Assert.IsTrue(
+                            AssetDatabase.IsValidFolder(path),
+                            "the re-executed create_folder left exactly the one folder"),
+                    };
+                }
+                case "asset.save_all":
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = SaveAllOperation.OperationId,
+                        Seed = '8',
+                        Outputs = Out(),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                    };
+                case "asset.import":
+                {
+                    var path = P(key, "Imported.txt");
+                    return new MatrixOp
+                    {
+                        Key = key, OpId = ImportAssetOperation.OperationId,
+                        Seed = '9',
+                        Prep = () =>
+                        {
+                            EnsureFolder(
+                                Path.GetDirectoryName(path)!.Replace('\\', '/'));
+                            File.WriteAllText(
+                                Disk(path), "atf07 fault-matrix import\n");
+                        },
+                        Inputs = () => new Dictionary<string, InputSource>
+                        {
+                            ["path"] = Cst("\"" + path + "\""),
+                        },
+                        Outputs = Out(("asset", "unity.AssetRef<unity.Object>")),
+                        Applied = () => Assert.IsNotNull(
+                            AssetDatabase.LoadMainAssetAtPath(path),
+                            "asset.import did not import"),
+                        C1 = MatrixVerdict.Reexec,
+                        C2 = MatrixVerdict.Reexec,
+                        Unapply = () => AssetDatabase.DeleteAsset(path),
+                    };
+                }
+            }
+            throw new ArgumentOutOfRangeException(nameof(key), key);
+        }
+
+        // The restart child's arrange for the Idempotent keys: the
+        // [op -> hold] step list at the Idempotent policy — the same
+        // shape ArrangeSteps produces for the Reconcilable set. World
+        // prep is the caller's: the fault children prep once per key, not
+        // once per parked fault Run.
+        internal static (PlanStep[] steps, Action<string>? bind)
+            MutArrangeSteps(string key)
+        {
+            var op = MutSpec(key);
+            return (new[]
+            {
+                Step(0, "s", op.OpId, op.Seed, next: 1,
+                    idempotency: Idempotency.Idempotent,
+                    inputs: op.Inputs(), outputTypes: op.Outputs),
+            }, null);
+        }
+
+        private static Dictionary<string, string> Out(
+            params (string, string)[] p) =>
+            p.ToDictionary(x => x.Item1, x => x.Item2);
     }
 }

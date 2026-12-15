@@ -269,6 +269,15 @@ namespace OpWeave.Operations
             var metaExists = physical is not null && File.Exists(physical + ".meta");
             if (!fileExists && !dirExists && !metaExists && guid.Length == 0)
             {
+                // A snapshot cannot claim a pre-existing artifact that is
+                // now gone: that state proves no verdict (§F5's
+                // inconsistent-evidence rule — the same guard
+                // unity.script.create and the prefab.create_* rows carry).
+                if (pathExisted)
+                {
+                    return Unknown(
+                        "The snapshot recorded an existing artifact at the path, which is now gone.");
+                }
                 // Nothing occupies the target: the step provably did not
                 // apply and re-execution can only create, never duplicate.
                 return new ReconcileResult.NotApplied();
@@ -480,6 +489,16 @@ namespace OpWeave.Operations
             (float)(double)obj["z"]!,
             (float)(double)obj["w"]!);
 
+        // The exact component-wise Vector4 equality the execute read-back
+        // and the §F5 evidence comparison require, matching the Color
+        // branches' per-component '!=': Unity's overloaded '==' is
+        // approximate, so it would accept a small but representable
+        // post-mutation difference as the step's output (Issue #252).
+        // internal so the EditMode tests can prove the boundary directly.
+        internal static bool VectorMatches(Vector4 actual, Vector4 expected) =>
+            actual.x == expected.x && actual.y == expected.y &&
+            actual.z == expected.z && actual.w == expected.w;
+
         // Whether the shader declares the named property with a type the
         // classified value can be applied to: a JSON number needs a Float
         // or Range, a Color needs Color, a Vector4 needs Vector and a
@@ -568,7 +587,7 @@ namespace OpWeave.Operations
                     {
                         var expected = VectorOf((JObject)value);
                         material.SetVector(entry.Name, expected);
-                        if (material.GetVector(entry.Name) != expected)
+                        if (!VectorMatches(material.GetVector(entry.Name), expected))
                         {
                             return PropertyNotApplied(entry.Name);
                         }
@@ -633,7 +652,7 @@ namespace OpWeave.Operations
                     {
                         var expected = VectorOf((JObject)value);
                         var actual = material.GetVector(entry.Name);
-                        if (actual != expected)
+                        if (!VectorMatches(actual, expected))
                         {
                             mismatch = $"The Material property '{entry.Name}' does not match the recorded input.";
                             return false;

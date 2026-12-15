@@ -24,5 +24,11 @@ namespace OpWeave.Core.Model
         public IDictionary<string, JToken>? Parameters { get; set; }
         public string? Label { get; set; }
         public NodePolicy? Policy { get; set; }
+
+        // SPEC §A2 member presence: the explicit-null markers for the node's
+        // P2 members. The policy scalar markers live on the NodePolicy record
+        // itself; the policy object is not a presence-significant member.
+        internal MemberPresence ParametersPresence { get; set; }
+        internal MemberPresence LabelPresence { get; set; }
     }
 }

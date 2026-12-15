@@ -11,6 +11,7 @@ using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
+using OpWeave.Core.Recovery;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Runtime;
 
@@ -150,6 +151,8 @@ namespace OpWeave.Core.Tests
             internal readonly List<RunResource> Released = new List<RunResource>();
             internal readonly List<string> Events = new List<string>();
             internal readonly RunCoordinator Coordinator;
+            internal Func<Result<PlanEnvironment>> CaptureEnvironment =
+                DescriptorTestFixtures.CaptureCurrentEnvironment;
             private RunLoop? _loop;
 
             /// <summary>
@@ -172,6 +175,7 @@ namespace OpWeave.Core.Tests
                 new FakeRequirements(),
                 _ => new UndoScope(),
                 () => false,
+                captureEnvironment: CaptureEnvironment,
                 monotonicTimerFactory: () =>
                     new FakeMonotonicTimer(MonotonicAdvancePerReadMs),
                 releaseResource: (_, resource) =>
@@ -179,6 +183,21 @@ namespace OpWeave.Core.Tests
                     Released.Add(resource);
                     return Result<Unit>.Success(Unit.Value);
                 });
+
+            private RunRecoveryEngine? _engine;
+
+            // The SPEC §F4 startup pass over this session's Runner objects —
+            // the production caller of the resume driver the decided-cancelled
+            // corrections must be reachable through (F-R1-1). Its lock source
+            // is the real OS acquisition and the handle-held exclusion proves
+            // the recorded owner's end (SPEC §E2 item 3), like the Unity
+            // wiring.
+            internal RunRecoveryEngine Engine => _engine ??= new RunRecoveryEngine(
+                Coordinator,
+                Loop,
+                Store,
+                () => CoordinatorRunLock.TryAcquire(_root),
+                () => true);
 
             internal Fixture(string root, string session, FakeClock clock, FakeEditorState editor)
             {
@@ -576,16 +595,25 @@ namespace OpWeave.Core.Tests
                 timeoutSeconds, retry ?? new RetryPolicy(),
                 idempotency ?? OpWeave.Core.Operations.Idempotency.Idempotent);
 
+        private static JObject EnvironmentJson()
+        {
+            var environment = DescriptorTestFixtures.CurrentEnvironment.ToPlanHashInputObject();
+            return environment;
+        }
+
         // A fully revalidatable Plan for the real FileRunStore: the §D0.1
         // planHashInput is built by the same PlanHashInputParts the
         // compiler uses and planHash is its real SHA-256.
         private static CompiledPlan Plan(
             PlanStep[] steps,
             PlanOutput[]? outputs = null,
-            JsonValue? inputs = null)
+            JsonValue? inputs = null,
+            ApprovalRequirement[]? approvals = null,
+            JObject? environment = null)
         {
             var stepList = new List<PlanStep>(steps);
             var inputsValue = inputs ?? Json("{}");
+            var approvalList = approvals ?? Array.Empty<ApprovalRequirement>();
             var hashInput = JsonValue.From(new JObject
             {
                 ["canonicalJsonVersion"] = 1,
@@ -602,20 +630,12 @@ namespace OpWeave.Core.Tests
                 ["retry"] = PlanHashInputParts.Retry(stepList),
                 ["timeouts"] = PlanHashInputParts.Timeouts(stepList),
                 ["requiredEffects"] = PlanHashInputParts.RequiredEffects(
-                    stepList, Array.Empty<ApprovalRequirement>()),
+                    stepList, approvalList),
                 ["usedOperationFingerprints"] =
                     PlanHashInputParts.OperationFingerprints(stepList),
                 ["usedTypeFingerprints"] = new JArray(),
                 ["usedCodecFingerprints"] = new JArray(),
-                ["environmentIdentifiers"] = new JObject
-                {
-                    ["unityVersion"] = "6000.0.0f1",
-                    ["editorOS"] = "windows",
-                    ["activeBuildTarget"] = "windows",
-                    ["scriptingBackend"] = "mono",
-                    ["apiCompatibilityLevel"] = "netstandard2.1",
-                    ["scriptingDefineSymbols"] = new JArray(),
-                },
+                ["environmentIdentifiers"] = environment ?? EnvironmentJson(),
             });
             return new CompiledPlan(
                 "plan_01J00000000000000000000000",
@@ -624,7 +644,7 @@ namespace OpWeave.Core.Tests
                 inputsValue,
                 steps,
                 outputs ?? Array.Empty<PlanOutput>(),
-                Array.Empty<string>(), new List<ApprovalRequirement>(),
+                Array.Empty<string>(), new List<ApprovalRequirement>(approvalList),
                 Array.Empty<PlanSourceMapEntry>(), hashInput);
         }
 
@@ -699,6 +719,81 @@ namespace OpWeave.Core.Tests
                 }
             }
             return records;
+        }
+
+        // The startup-pass entry point the production Runner host calls:
+        // SPEC §F4 item 1's RecoverAtStartup — never a direct Loop.Resume,
+        // which is what made the F-R1-1 corrections reachable only in tests.
+        private static RunRecoveryReport Recover(Fixture fixture)
+        {
+            var recovered = fixture.Engine.RecoverAtStartup(null);
+            Assert.IsTrue(
+                recovered.Ok,
+                "the recovery pass failed: " +
+                string.Join("; ", recovered.Diagnostics.Select(
+                    d => d is null ? "<null>" : d.Code + " " + d.Message)));
+            return recovered.Value!;
+        }
+
+        // The raw journal image: byte identity is the proof a later
+        // recovery pass appended nothing.
+        private static byte[] JournalBytes(Fixture fixture, string runId)
+        {
+            fixture.Store.FlushPending();
+            return File.ReadAllBytes(JournalPath(fixture, runId));
+        }
+
+        // Records a lock.json owner exactly as an abnormal end leaves it: the
+        // OS handle is dropped (the exclusion frees), the record survives.
+        private static void WriteResidue(Fixture fixture, string runId, string session)
+        {
+            var acquired = CoordinatorRunLock.TryAcquire(fixture.StoreRoot);
+            Assert.IsTrue(acquired.Ok, "the probe could not hold the exclusion.");
+            var held = acquired.Value!;
+            Assert.IsTrue(
+                held.WriteState(RunLockState.AcquiredNow(runId, session)).Ok,
+                "the probe could not record lock.json.");
+            held.Dispose();
+        }
+
+        // Empties lock.json the way an orderly Run end does (SPEC §E2
+        // item 3): the record an abnormal end left behind is gone while a
+        // journal stays unfinished — the torn hand-over that lets the
+        // startup pass arbitrate on the journals alone.
+        private static void EmptyRecordedLockState(Fixture fixture)
+        {
+            var acquired = CoordinatorRunLock.TryAcquire(fixture.StoreRoot);
+            Assert.IsTrue(acquired.Ok, "the probe could not hold the exclusion.");
+            Assert.IsTrue(
+                acquired.Value!.Release().Ok,
+                "the probe could not empty lock.json.");
+        }
+
+        // The runId and editorSessionId lock.json currently records — the
+        // owner the §F4 item 6 hand-over re-recorded for this session.
+        private static void AssertLockJsonNames(
+            Fixture fixture, string runId, string session)
+        {
+            var path = Path.Combine(fixture.StoreRoot, CoordinatorRunLock.StateFileName);
+            var parsed = CanonicalJson.Parse(File.ReadAllText(path));
+            Assert.IsTrue(parsed.Ok, "lock.json is not readable JSON.");
+            var document = (JObject)parsed.Value!;
+            Assert.AreEqual(runId, (string?)document["runId"]);
+            Assert.AreEqual(session, (string?)document["editorSessionId"]);
+        }
+
+        // The runId lock.json currently names, or null when the file is
+        // absent or empty (the orderly end's zero-length record).
+        private static string? LockJsonRunId(Fixture fixture)
+        {
+            var path = Path.Combine(fixture.StoreRoot, CoordinatorRunLock.StateFileName);
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            {
+                return null;
+            }
+            var parsed = CanonicalJson.Parse(File.ReadAllText(path));
+            Assert.IsTrue(parsed.Ok, "lock.json is not readable JSON.");
+            return (string?)((JObject)parsed.Value!)["runId"];
         }
 
         // The snapshot a RELOAD sees — always a fresh FileRunStore over the
@@ -824,7 +919,7 @@ namespace OpWeave.Core.Tests
         // ── §C2 test 2: Poll resumes on a fresh instance from the token ──
 
         [Test]
-        public void ResumeWaitingPollsFreshInstanceWithResumeTokenOnly()
+        public void ResumeWaitingPollsFreshInstanceWithResumeTokenOnly_EnvironmentAllMatch()
         {
             var seen = new List<JsonValue?>();
             var live = NewFixture();
@@ -858,6 +953,547 @@ namespace OpWeave.Core.Tests
             // the token (never the dropped step state).
             Assert.GreaterOrEqual(seen.Count, 1);
             Assert.AreEqual("{\"tick\":0}", seen[0]!.CanonicalText);
+        }
+
+        // ── SPEC §F4 item 2 (2026-12-07): recovery environment gate ─────
+
+        private static string AcceptWaitingRun(
+            Fixture fixture, List<JsonValue?> seen, JObject environment)
+        {
+            fixture.Register(() => new WaitOnceOperation("test.env.wait", seen), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.env.wait", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    timeoutSeconds: 600),
+            };
+            var runId = AcceptRun(fixture, Plan(steps, environment: environment));
+            Ticks(fixture, 1);
+            Assert.AreEqual(StepState.Waiting, fixture.Store.Load(runId).Value!.Steps[0].State);
+            fixture.Coordinator.Dispose();
+            return runId;
+        }
+
+        private static void AssertEnvironmentNeedsReview(
+            Fixture fresh, string runId, Result<RunHandle> resumed, string code)
+        {
+            Assert.IsTrue(resumed.Ok, "the recovery decision is reported, not a hard failure");
+            Assert.AreEqual(RunState.NeedsReview, resumed.Value!.State);
+            Assert.IsTrue(
+                resumed.Diagnostics.Any(d => d.Code == code && d.Severity == Severity.Error),
+                "expected " + code + " in the recovery diagnostics");
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(
+                0, RecordsOfType(journal, JournalRecordType.RunResumed).Count,
+                "the environment gate precedes run_resumed");
+            Assert.AreEqual(RunState.NeedsReview, fresh.Store.Load(runId).Value!.State);
+        }
+
+        [Test]
+        [TestCase("unityVersion")]
+        [TestCase("editorOS")]
+        [TestCase("activeBuildTarget")]
+        [TestCase("scriptingBackend")]
+        [TestCase("apiCompatibilityLevel")]
+        [TestCase("scriptingDefineSymbols")]
+        public void RecoveryEnvironmentSingleKeyMismatchIsNeedsReviewAndDrivesNothing(string key)
+        {
+            var environment = EnvironmentJson();
+            if (key == "scriptingDefineSymbols")
+            {
+                environment[key] = new JArray("MUTATED_DEFINE");
+            }
+            else
+            {
+                environment[key] = "mutated-" + key;
+            }
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            var runId = AcceptWaitingRun(live, seen, environment);
+
+            var fresh = NewFixture(Session2);
+            var pollSeen = new List<JsonValue?>();
+            fresh.Register(() => new WaitOnceOperation("test.env.wait", pollSeen), 'd');
+            var resumed = fresh.Loop.Resume(runId);
+
+            AssertEnvironmentNeedsReview(fresh, runId, resumed, ErrorCodes.OW_RUN_015);
+            Assert.AreEqual(0, pollSeen.Count, "Poll is never driven after an environment mismatch");
+        }
+
+        [Test]
+        public void RecoveryEnvironmentMismatchAppliesThroughAutomaticRecoveryPass()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            var runId = AcceptWaitingRun(live, seen, environment);
+
+            var fresh = NewFixture(Session2);
+            var pollSeen = new List<JsonValue?>();
+            fresh.Register(() => new WaitOnceOperation("test.env.wait", pollSeen), 'd');
+            var report = Recover(fresh);
+
+            var result = report.Runs.Single(r => r.RunId == runId);
+            Assert.AreEqual(RunRecoveryOutcome.NeedsReview, result.Outcome);
+            Assert.AreEqual(RunState.NeedsReview, result.State);
+            Assert.AreEqual(RunState.NeedsReview, fresh.Store.Load(runId).Value!.State);
+            Assert.AreEqual(0, pollSeen.Count, "the automatic pass drives no Poll either");
+            Assert.AreEqual(
+                0, RecordsOfType(JournalRecords(fresh, runId), JournalRecordType.RunResumed).Count);
+        }
+
+        [Test]
+        public void RecoveryEnvironmentCaptureFailureIsRun015AndDrivesNothing()
+        {
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            var runId = AcceptWaitingRun(live, seen, EnvironmentJson());
+
+            var fresh = NewFixture(Session2);
+            var pollSeen = new List<JsonValue?>();
+            fresh.Register(() => new WaitOnceOperation("test.env.wait", pollSeen), 'd');
+            fresh.CaptureEnvironment = () => Result<PlanEnvironment>.Failure(
+                ErrorCodes.Create(ErrorCodes.OW_OP_020, "capture failed in the fixture"));
+            var resumed = fresh.Loop.Resume(runId);
+
+            AssertEnvironmentNeedsReview(fresh, runId, resumed, ErrorCodes.OW_RUN_015);
+            Assert.IsFalse(
+                resumed.Diagnostics.Any(d => d.Code == ErrorCodes.OW_OP_020),
+                "recovery capture failure is OW-RUN-015, not the new-Plan OW-OP-020");
+            Assert.AreEqual(0, pollSeen.Count, "Poll is never driven when capture fails");
+        }
+
+        // A persisted inactive Run: accepted but never ticked, so its journal
+        // ends at run_accepted in Queued — or AwaitingApproval when the Plan
+        // carries an approval. The post-reload fixture registers the same
+        // descriptor hash, but the marker events prove whether Execute ran.
+        private static string AcceptInactiveEnvironmentRun(
+            Fixture fixture, List<string> events, JObject environment, bool requiresApproval)
+        {
+            const string operationId = "test.env.start";
+            fixture.Register(() => new MarkerOperation(operationId, events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", operationId, 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = requiresApproval
+                ? new[] { new ApprovalRequirement("n1", "file_write", operationId + " v1") }
+                : null;
+            var runId = AcceptRun(fixture, Plan(
+                steps, approvals: approvals, environment: environment));
+            var expected = requiresApproval ? RunState.AwaitingApproval : RunState.Queued;
+            Assert.AreEqual(expected, fixture.Store.Load(runId).Value!.State);
+            fixture.Coordinator.Dispose();
+            return runId;
+        }
+
+        private static void AssertInactiveEnvironmentNeedsReview(
+            Fixture fresh, string runId, Result<Unit> tick, string code, List<string> events)
+        {
+            Assert.IsTrue(tick.Ok, "the start gate reports the recovery decision on the Tick");
+            Assert.IsTrue(
+                tick.Diagnostics.Any(d => d.Code == code && d.Severity == Severity.Error),
+                "expected " + code + " in the start-gate diagnostics");
+            Assert.AreEqual(RunState.NeedsReview, fresh.Store.Load(runId).Value!.State);
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunStarted).Count,
+                "a mismatched recovered inactive Run never reaches run_started automatically");
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunResumed).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepStarted).Count,
+                "the environment gate precedes every step-driving record");
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunFinished).Count,
+                "NeedsReview is retained for the human decision, not finished automatically");
+            var review = RecordsOfType(journal, JournalRecordType.StepNeedsReview).Single();
+            Assert.AreEqual(0, review.Step, "the pre-start review names the first Plan step");
+            Assert.IsNull(review.Attempt,
+                "the rejected automatic start had no executed attempt");
+            Assert.AreEqual(code, (string)review.Data.ToToken()["error"]!);
+            Assert.AreEqual(0, events.Count, "no Operation Execute is invoked");
+        }
+
+        [Test]
+        public void QueuedRecoveryEnvironmentMismatchIsNeedsReviewBeforeStart()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var report = Recover(fresh);
+            var recovered = report.Runs.Single(r => r.RunId == runId);
+            Assert.AreEqual(RunRecoveryOutcome.Reattached, recovered.Outcome);
+            Assert.AreEqual(RunState.Queued, recovered.State,
+                "reattachment itself still writes no start or review record");
+
+            var tick = fresh.Loop.Tick();
+
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, tick, ErrorCodes.OW_RUN_015, freshEvents);
+            Ticks(fresh, 1);
+            Assert.AreEqual(
+                1, RecordsOfType(JournalRecords(fresh, runId), JournalRecordType.StepNeedsReview).Count,
+                "the retained active review blocks the start gate, so the record is written exactly once");
+        }
+
+        [Test]
+        public void QueuedRecoveryEnvironmentMismatchPrecedesFingerprintCancellation()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            // The Registry fingerprint gate would cancel this head (the Plan
+            // recorded the 'd' descriptor hash). The strict recovery
+            // comparison is evaluated first, so its mismatch is the
+            // OW-RUN-015 review rather than an automatic cancellation.
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'x');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+
+            var tick = fresh.Loop.Tick();
+
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, tick, ErrorCodes.OW_RUN_015, freshEvents);
+            Assert.IsFalse(
+                tick.Diagnostics.Any(d => d.Code == ErrorCodes.OW_RUN_011),
+                "the fingerprint cancellation never pre-empts the strict environment outcome");
+        }
+
+        [Test]
+        public void QueuedRecoveryEnvironmentCaptureFailureIsRun015BeforeStart()
+        {
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, EnvironmentJson(), requiresApproval: false);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            fresh.CaptureEnvironment = () => Result<PlanEnvironment>.Failure(
+                ErrorCodes.Create(ErrorCodes.OW_OP_020, "capture failed in the fixture"));
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            Assert.AreEqual(RunState.Queued, reattached.Value!.State,
+                "the inactive reattachment is only adoption; enforcement happens before start");
+
+            var tick = fresh.Loop.Tick();
+
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, tick, ErrorCodes.OW_RUN_015, freshEvents);
+            Assert.IsFalse(
+                tick.Diagnostics.Any(d => d.Code == ErrorCodes.OW_OP_020),
+                "recovery capture inability is OW-RUN-015, not the new-Plan OW-OP-020");
+        }
+
+        [Test]
+        public void AwaitingApprovalRecoveryEnvironmentMismatchIsNotWaivedByApproval()
+        {
+            var environment = EnvironmentJson();
+            environment["editorOS"] = "mutated-editorOS";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: true);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            Assert.AreEqual(RunState.AwaitingApproval, reattached.Value!.State);
+            var approved = fresh.Coordinator.Approve(runId, "human reviewer");
+            Assert.IsTrue(approved.Ok, "the human approval decision itself remains available");
+            Assert.AreEqual(RunState.Queued, approved.Value!.State);
+            Assert.AreEqual(0, freshEvents.Count, "approval alone drives nothing");
+
+            var tick = fresh.Loop.Tick();
+
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, tick, ErrorCodes.OW_RUN_015, freshEvents);
+            Assert.AreEqual(
+                1, RecordsOfType(JournalRecords(fresh, runId), JournalRecordType.ApprovalGranted).Count,
+                "the human approval is preserved even though it is not an environment waiver");
+        }
+
+        [Test]
+        public void AwaitingApprovalRecoveryEnvironmentCaptureFailureIsNotWaivedByApproval()
+        {
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, EnvironmentJson(), requiresApproval: true);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            fresh.CaptureEnvironment = () => Result<PlanEnvironment>.Failure(
+                ErrorCodes.Create(ErrorCodes.OW_OP_020, "capture failed in the fixture"));
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            var approved = fresh.Coordinator.Approve(runId, "human reviewer");
+            Assert.IsTrue(approved.Ok);
+
+            var tick = fresh.Loop.Tick();
+
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, tick, ErrorCodes.OW_RUN_015, freshEvents);
+        }
+
+        [Test]
+        public void ZeroStepRecoveredInactivePlanFailsClosedWithoutStartOrInventedReview()
+        {
+            // A valid product workflow always has core.start, so this is only
+            // the corrupt/adversarial artifact edge. v1 has no step position
+            // able to carry step_needs_review here; the documented decision
+            // is fail-closed/no record, never an invented zero-step contract.
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var live = NewFixture();
+            var runId = AcceptRun(live, Plan(
+                Array.Empty<PlanStep>(), environment: environment));
+            Assert.AreEqual(RunState.Queued, live.Store.Load(runId).Value!.State);
+            live.Coordinator.Dispose();
+
+            var fresh = NewFixture(Session2);
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            Assert.AreEqual(RunState.Queued, reattached.Value!.State);
+            var tick = fresh.Loop.Tick();
+
+            Assert.IsTrue(tick.Ok);
+            Assert.IsTrue(tick.Diagnostics.Any(d => d.Code == ErrorCodes.OW_STORE_002));
+            Assert.AreEqual(RunState.Queued, fresh.Store.Load(runId).Value!.State,
+                "the corrupt zero-step artifact neither starts nor fabricates a review state");
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunStarted).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepNeedsReview).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepStarted).Count);
+        }
+
+        [Test]
+        public void QueuedRecoveryEnvironmentMatchStartsNormally()
+        {
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, EnvironmentJson(), requiresApproval: false);
+
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            Assert.AreEqual(RunState.Queued, reattached.Value!.State);
+
+            Ticks(fresh, 1);
+
+            Assert.AreEqual(RunState.Succeeded, fresh.Store.Load(runId).Value!.State);
+            Assert.AreEqual(1, freshEvents.Count, "a matching recovered Queued Run starts normally");
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunStarted).Count);
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.StepStarted).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepNeedsReview).Count);
+        }
+
+        [Test]
+        public void InactiveEnvironmentReviewRetryStepIsHumanAuthorityToStart()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            var firstTick = fresh.Loop.Tick();
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, firstTick, ErrorCodes.OW_RUN_015, freshEvents);
+
+            var resolved = fresh.Coordinator.ResolveReview(runId, ReviewDecision.RetryStep);
+            Assert.IsTrue(resolved.Ok);
+            Assert.AreEqual(RunState.Running, resolved.Value!.State);
+            Ticks(fresh, 1);
+
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunStarted).Count,
+                "the human retry decision writes the owed first start before the step");
+            var started = RecordsOfType(journal, JournalRecordType.StepStarted).Single();
+            Assert.AreEqual(1, started.Attempt,
+                "the retried pre-start review enters as its first real attempt");
+            Assert.AreEqual(1, freshEvents.Count, "the human decision may drive the step");
+            Assert.AreEqual(RunState.Succeeded, fresh.Store.Load(runId).Value!.State);
+        }
+
+        [Test]
+        public void InactiveEnvironmentReviewRetryStepSurvivesAnotherReloadBeforeStart()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            var firstTick = fresh.Loop.Tick();
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, firstTick, ErrorCodes.OW_RUN_015, freshEvents);
+            // Dispose drops only the OS handle, like an Editor shutdown: the
+            // journaled pre-start review and its lock.json owner record are
+            // what the next session must reconstruct.
+            fresh.Coordinator.Dispose();
+
+            var reloadedEvents = new List<string>();
+            var reloaded = NewFixture("session-resume-test-3");
+            reloaded.Register(() => new MarkerOperation(operationId, reloadedEvents), 'd');
+            var report = Recover(reloaded);
+            var recovered = report.Runs.Single(r => r.RunId == runId);
+            Assert.AreEqual(RunRecoveryOutcome.NeedsReview, recovered.Outcome,
+                "the journaled review is re-attached for the human decision, not resumed");
+            Assert.AreEqual(RunState.NeedsReview, recovered.State);
+            var resolved = reloaded.Coordinator.ResolveReview(runId, ReviewDecision.RetryStep);
+            Assert.IsTrue(resolved.Ok);
+            Ticks(reloaded, 1);
+
+            var journal = JournalRecords(reloaded, runId);
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunStarted).Count,
+                "the reloaded coordinator still knows the pre-start review owes run_started");
+            Assert.AreEqual(1, reloadedEvents.Count);
+            Assert.AreEqual(RunState.Succeeded, reloaded.Store.Load(runId).Value!.State);
+        }
+
+        [Test]
+        public void InactiveEnvironmentReviewRetryBeforeReloadStartsWithoutRunResumed()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            var firstTick = fresh.Loop.Tick();
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, firstTick, ErrorCodes.OW_RUN_015, freshEvents);
+            var resolved = fresh.Coordinator.ResolveReview(runId, ReviewDecision.RetryStep);
+            Assert.IsTrue(resolved.Ok);
+            // The human decision is durable but no Tick has re-armed it when
+            // this session disappears. Recovery must honor that decision —
+            // not re-litigate the environment and not fabricate a resume of
+            // a Run that never started.
+            fresh.Coordinator.Dispose();
+
+            var reloadedEvents = new List<string>();
+            var reloaded = NewFixture("session-resume-test-3");
+            reloaded.Register(() => new MarkerOperation(operationId, reloadedEvents), 'd');
+            var report = Recover(reloaded);
+            var recovered = report.Runs.Single(r => r.RunId == runId);
+            Assert.AreEqual(RunState.Running, recovered.State);
+            Ticks(reloaded, 1);
+
+            var journal = JournalRecords(reloaded, runId);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunResumed).Count,
+                "a pre-start human retry is not a resume");
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunStarted).Count,
+                "the owed first start is written before the retried step");
+            var started = RecordsOfType(journal, JournalRecordType.StepStarted).Single();
+            Assert.AreEqual(1, started.Attempt);
+            Assert.AreEqual(1, reloadedEvents.Count);
+            Assert.AreEqual(RunState.Succeeded, reloaded.Store.Load(runId).Value!.State);
+        }
+
+        [Test]
+        public void InactiveEnvironmentReviewAbortCancelsWithoutAStart()
+        {
+            var environment = EnvironmentJson();
+            environment["unityVersion"] = "mutated-unityVersion";
+            var liveEvents = new List<string>();
+            var live = NewFixture();
+            var runId = AcceptInactiveEnvironmentRun(
+                live, liveEvents, environment, requiresApproval: false);
+            var freshEvents = new List<string>();
+            var fresh = NewFixture(Session2);
+            const string operationId = "test.env.start";
+            fresh.Register(() => new MarkerOperation(operationId, freshEvents), 'd');
+            var reattached = fresh.Loop.Resume(runId);
+            Assert.IsTrue(reattached.Ok);
+            var firstTick = fresh.Loop.Tick();
+            AssertInactiveEnvironmentNeedsReview(
+                fresh, runId, firstTick, ErrorCodes.OW_RUN_015, freshEvents);
+
+            var resolved = fresh.Coordinator.ResolveReview(runId, ReviewDecision.Abort);
+            Assert.IsTrue(resolved.Ok);
+            Assert.AreEqual(RunState.Cancelled, resolved.Value!.State);
+
+            var snapshot = fresh.Store.Load(runId).Value!;
+            Assert.AreEqual(RunState.Cancelled, snapshot.State);
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.RunStarted).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepStarted).Count);
+            Assert.AreEqual(0, RecordsOfType(journal, JournalRecordType.StepCancelled).Count,
+                "there is no executed attempt to cancel");
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.StepSkipped).Count,
+                "the never-started reviewed step closes as unreached");
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunFinished).Count);
+            Assert.AreEqual(0, freshEvents.Count);
+        }
+
+        [Test]
+        public void RecoveryEnvironmentDefineOrderAndDuplicatesNormalizeBeforeComparison()
+        {
+            var environment = EnvironmentJson();
+            environment["scriptingDefineSymbols"] = new JArray("ALPHA", "ZETA");
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            var runId = AcceptWaitingRun(live, seen, environment);
+
+            var fresh = NewFixture(Session2);
+            var pollSeen = new List<JsonValue?>();
+            fresh.Register(() => new WaitOnceOperation("test.env.wait", pollSeen), 'd');
+            fresh.CaptureEnvironment = () => Result<PlanEnvironment>.Success(
+                new PlanEnvironment(
+                    "6000.0.0f1", "windows", "windows", "mono", "netstandard2.1",
+                    new[] { "ZETA", "ALPHA", "ALPHA" }));
+            var resumed = fresh.Loop.Resume(runId);
+
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Running, resumed.Value!.State,
+                "the normalized current define set matches the persisted normalized set");
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(1, RecordsOfType(journal, JournalRecordType.RunResumed).Count);
         }
 
         // ── §E6 item 1 (fixture d): the journaled deadline is kept ──────
@@ -2096,6 +2732,986 @@ namespace OpWeave.Core.Tests
                 }
                 fresh.Coordinator.Dispose();
             }
+        }
+
+        // ── T-W1.8-11: cancelled-end completeness after interruption ───
+
+        // A queued Run's cancelled finish interrupted between its
+        // step_skipped records and the terminal record leaves durable
+        // skips — the recovered Run's re-driven cancel never journals a
+        // second step_skipped for an index the journal already closed
+        // (SPEC §E1: Pending -> Skipped at Run end, exactly once).
+        [Test]
+        public void RecoveredQueuedCancelNeverDuplicatesJournaledSkips()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.dc.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.dc.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", "test.dc.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Assert.IsTrue(live.Coordinator.Cancel(runId, "not needed").Ok);
+            Ticks(live, 1); // the cancelled end: skips both steps, run_finished
+            var liveJournal = JournalRecords(live, runId);
+            Assert.AreEqual(
+                2, RecordsOfType(liveJournal, JournalRecordType.StepSkipped).Count);
+
+            // The interruption point: run_accepted, cancel_requested and
+            // the first step's journaled skip — the rest never reached
+            // disk.
+            TruncateJournal(live, runId, 3);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Queued, boundary.State);
+            Assert.IsTrue(boundary.CancelPending);
+            Assert.AreEqual(StepState.Skipped, boundary.Steps[0].State);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.dc.m1", fresh.Events), 'd');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Queued, resumed.Value!.State);
+            Ticks(fresh, 1);
+
+            var journal = JournalRecords(fresh, runId);
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(
+                2, skipped.Count,
+                "each step's skip is journaled exactly once — never repeated");
+            Assert.AreEqual(
+                new int?[] { 0, 1 },
+                skipped.Select(r => r.Step).ToArray());
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+        }
+
+        // An approval-wait invalidation interrupted between its
+        // step_skipped records and the terminal record leaves durable
+        // skips under an AwaitingApproval journal — the Registry still
+        // mismatches after reload, so the §E2 item 5 invalidation
+        // re-drives and must never append a second step_skipped for an
+        // index the journal already closed.
+        [Test]
+        public void RecoveredAwaitingInvalidationNeverDuplicatesJournaledSkips()
+        {
+            var live = NewFixture();
+            var opId = "test.iv.gone";
+            live.Register(() => new MarkerOperation(opId, live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", opId, 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", opId, 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", opId + " v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(runId).State);
+            // The used Operation leaves the Registry between acceptance
+            // and the next sweep — the §E2 item 5 invalidation cancels
+            // the wait.
+            live.Operations.Clear();
+            Ticks(live, 1);
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+            var liveJournal = JournalRecords(live, runId);
+            Assert.AreEqual(
+                2, RecordsOfType(liveJournal, JournalRecordType.StepSkipped).Count);
+
+            // The interruption point: the first journaled skip survives;
+            // the rest never reached disk.
+            TruncateJournal(live, runId, 2);
+            live.Coordinator.Dispose();
+            Assert.AreEqual(RunState.AwaitingApproval, Load(runId).State);
+
+            // The Registry still mismatches — the invalidation re-drives.
+            var fresh = NewFixture(Session2);
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.AwaitingApproval, resumed.Value!.State);
+            Ticks(fresh, 1);
+
+            var journal = JournalRecords(fresh, runId);
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(
+                2, skipped.Count,
+                "each step's skip is journaled exactly once — never repeated");
+            Assert.AreEqual(
+                new int?[] { 0, 1 },
+                skipped.Select(r => r.Step).ToArray());
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual("OW-RUN-011", (string?)data["summary"]?["code"]);
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+        }
+
+        // A review_resolved{abort} interrupted before its step
+        // consequences leaves the reviewed step journaled NeedsReview
+        // under a decided cancelled Run — the recovery finish completes
+        // the §E0 NeedsReview -> Cancelled record: no step is left
+        // non-terminal under a terminal Run.
+        [Test]
+        public void ResumeInterruptedReviewAbortJournalsStepCancelled()
+        {
+            var calls = new[] { 0 };
+            var verdicts = new Queue<ReconcileResult>(new ReconcileResult[]
+            {
+                new ReconcileResult.Unknown("State cannot be proven."),
+            });
+            var live = NewFixture();
+            live.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.ia.review", calls, 1, verdicts), 'd');
+            live.Register(() => new MarkerOperation("test.ia.m2", live.Events), 'e');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.ia.review", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 },
+                    retry: new RetryPolicy(MaxAttempts: 3, InitialBackoffMs: 500),
+                    idempotency: Idempotency.Reconcilable),
+                Step(1, "n2", "test.ia.m2", 'e',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Ticks(live, 1); // attempt 1 fails retryable; Reconcile Unknown -> needs_review
+            Assert.AreEqual(RunState.NeedsReview, Load(runId).State);
+
+            var aborted = live.Coordinator.ResolveReview(runId, ReviewDecision.Abort);
+            Assert.IsTrue(aborted.Ok);
+            var liveJournal = JournalRecords(live, runId);
+            Assert.AreEqual(
+                1, RecordsOfType(liveJournal, JournalRecordType.StepCancelled).Count,
+                "the live abort journals the reviewed step's cancel");
+
+            // The interruption point: the abort decision is durable but
+            // its step consequences never reached disk — run_accepted,
+            // run_started, step_started, step_needs_review,
+            // review_resolved.
+            TruncateJournal(live, runId, 5);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.AreEqual(1, boundary.Steps.Count);
+            Assert.AreEqual(StepState.NeedsReview, boundary.Steps[0].State);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.ia.review", calls, 1, verdicts), 'd');
+            fresh.Register(() => new MarkerOperation("test.ia.m2", fresh.Events), 'e');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(
+                RunState.Cancelled, resumed.Value!.State,
+                "the completed end reports its terminal state");
+
+            var journal = JournalRecords(fresh, runId);
+            var cancelled = RecordsOfType(journal, JournalRecordType.StepCancelled);
+            Assert.AreEqual(
+                1, cancelled.Count,
+                "the reviewed step's NeedsReview -> Cancelled record is completed once");
+            Assert.AreEqual(0, cancelled[0].Step);
+            Assert.AreEqual(1, cancelled[0].Attempt);
+            Assert.AreEqual(
+                "aborted", (string?)((JObject)cancelled[0].Data.ToToken())["reason"]);
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(1, skipped[0].Step);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual("OW-RUN-005", (string?)data["summary"]?["code"]);
+            var after = Load(runId);
+            Assert.AreEqual(StepState.Cancelled, after.Steps[0].State);
+            Assert.AreEqual(StepState.Skipped, after.Steps[1].State);
+        }
+
+        // An approval_rejected decision interrupted before the terminal
+        // record completes through the §F4 driver with the REJECTION's
+        // own diagnostic — OW-PERM-003 — never a generic OW-RUN-005 the
+        // journal never decided.
+        [Test]
+        public void ResumeRejectedApprovalEndCarriesPerm003Summary()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.ar.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.ar.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.ar.m1 v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(runId).State);
+            var rejected = live.Coordinator.Reject(runId, "osUser", "denied");
+            Assert.IsTrue(rejected.Ok);
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+
+            // The interruption point: the rejection is durable but the
+            // step skip and the terminal record never reached disk —
+            // run_accepted, approval_rejected.
+            TruncateJournal(live, runId, 2);
+            live.Coordinator.Dispose();
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.ar.m1", fresh.Events), 'd');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Cancelled, resumed.Value!.State);
+
+            var journal = JournalRecords(fresh, runId);
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(
+                1, skipped.Count, "the Pending step's skip is journaled once");
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-PERM-003", (string?)data["summary"]?["code"],
+                "the terminal summary is the rejection's diagnostic");
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+        }
+
+        // A review_resolved{abort} interrupted one record later than the
+        // case above's sibling — after the reviewed step's step_cancelled
+        // reached disk but before the terminal record — leaves a cancelled
+        // fold whose steps are all non-Skipped survivors of a started Run:
+        // the recovered finish must still read the abort's own diagnostic,
+        // OW-RUN-005, never the OW-PERM-003 an approval_rejected-only
+        // journal carries. The discriminating durable fact is the started
+        // Run, not the step's current state: approval_rejected is journaled
+        // only before run_started, while a review abort requires one.
+        [Test]
+        public void ResumeInterruptedReviewAbortWithJournaledStepCancelCarriesRun005()
+        {
+            var calls = new[] { 0 };
+            var verdicts = new Queue<ReconcileResult>(new ReconcileResult[]
+            {
+                new ReconcileResult.Unknown("State cannot be proven."),
+            });
+            var live = NewFixture();
+            live.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.ac.review", calls, 1, verdicts), 'd');
+            live.Register(() => new MarkerOperation("test.ac.m2", live.Events), 'e');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.ac.review", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 },
+                    retry: new RetryPolicy(MaxAttempts: 3, InitialBackoffMs: 500),
+                    idempotency: Idempotency.Reconcilable),
+                Step(1, "n2", "test.ac.m2", 'e',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Ticks(live, 1); // attempt 1 fails retryable; Reconcile Unknown -> needs_review
+            Assert.AreEqual(RunState.NeedsReview, Load(runId).State);
+            var aborted = live.Coordinator.ResolveReview(runId, ReviewDecision.Abort);
+            Assert.IsTrue(aborted.Ok);
+            var liveJournal = JournalRecords(live, runId);
+            Assert.AreEqual(
+                1, RecordsOfType(liveJournal, JournalRecordType.StepCancelled).Count);
+
+            // The interruption point: the abort AND its step consequence
+            // are durable — run_accepted, run_started, step_started,
+            // step_needs_review, review_resolved, step_cancelled — the
+            // pending step's skip and the terminal record never reached
+            // disk.
+            TruncateJournal(live, runId, 6);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.AreEqual(
+                StepState.Cancelled, boundary.Steps[0].State,
+                "the reviewed step's cancel is durable — no NeedsReview step remains");
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.ac.review", calls, 1, verdicts), 'd');
+            fresh.Register(() => new MarkerOperation("test.ac.m2", fresh.Events), 'e');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Cancelled, resumed.Value!.State);
+
+            var journal = JournalRecords(fresh, runId);
+            var cancelled = RecordsOfType(journal, JournalRecordType.StepCancelled);
+            Assert.AreEqual(
+                1, cancelled.Count,
+                "the journaled cancel is never journaled a second time");
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(1, skipped[0].Step);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-RUN-005", (string?)data["summary"]?["code"],
+                "a started Run's cancelled end is the abort's diagnostic — " +
+                "an approval rejection could never follow run_started");
+            var after = Load(runId);
+            Assert.AreEqual(StepState.Cancelled, after.Steps[0].State);
+            Assert.AreEqual(StepState.Skipped, after.Steps[1].State);
+        }
+
+        // The rejection half of the same discrimination: an approval_rejected
+        // interrupted after its step_skipped reached disk but before the
+        // terminal record leaves the all-Skipped cancelled fold only a
+        // pre-start journal can produce — the recovered finish keeps the
+        // rejection's own OW-PERM-003.
+        [Test]
+        public void ResumeInterruptedApprovalRejectWithJournaledSkipKeepsPerm003()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.as.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.as.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.as.m1 v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(runId).State);
+            var rejected = live.Coordinator.Reject(runId, "osUser", "denied");
+            Assert.IsTrue(rejected.Ok);
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+
+            // The interruption point: the rejection and the Pending step's
+            // skip are durable — run_accepted, approval_rejected,
+            // step_skipped — the terminal record never reached disk.
+            TruncateJournal(live, runId, 3);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.AreEqual(
+                StepState.Skipped, boundary.Steps[0].State,
+                "the all-Skipped cancelled fold only a pre-start journal produces");
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.as.m1", fresh.Events), 'd');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Cancelled, resumed.Value!.State);
+
+            var journal = JournalRecords(fresh, runId);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-PERM-003", (string?)data["summary"]?["code"],
+                "the terminal summary is the rejection's diagnostic");
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+        }
+
+        // SPEC §E6 item 2 + §F4: a cancel journaled while the Run is
+        // Suspended stays pending through recovery and is consumed on
+        // the first Tick after the resumed Run stands Running — the
+        // restored Waiting step is cancelled exactly once and never
+        // re-polled.
+        [Test]
+        public void ResumeSuspendedWithJournaledCancelProcessesItAfterResume()
+        {
+            var live = NewFixture();
+            live.Register(() => new ForeverWaitableOperation("test.sc.wait"), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.sc.wait", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    timeoutSeconds: 600),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Ticks(live, 1); // the step goes Waiting
+            _editor.IsEditMode = false;
+            Ticks(live, 1); // the head-of-Tick gate suspends the Run
+            Assert.AreEqual(RunState.Suspended, Load(runId).State);
+            Assert.IsTrue(live.Coordinator.Cancel(runId, "stop it").Ok);
+            Assert.IsTrue(Load(runId).CancelPending);
+            live.Coordinator.Dispose();
+
+            var fresh = NewFixture(Session2);
+            var op = new ForeverWaitableOperation("test.sc.wait");
+            fresh.Register(() => op, 'd');
+            _editor.IsEditMode = true;
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Running, resumed.Value!.State);
+            Ticks(fresh, 2);
+
+            var after = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, after.State);
+            Assert.AreEqual(
+                1, op.CancelCalls, "the restored Waiting step was cancelled once");
+            var journal = JournalRecords(fresh, runId);
+            var cancelled = RecordsOfType(journal, JournalRecordType.StepCancelled);
+            Assert.AreEqual(1, cancelled.Count);
+            Assert.AreEqual(0, cancelled[0].Step);
+            Assert.AreEqual(
+                1, RecordsOfType(journal, JournalRecordType.RunFinished).Count);
+        }
+
+        // ── F-R1-1: the decided-cancelled finish through the real §F4 ────
+        // ── startup pass (RecoverAtStartup), never a direct Loop.Resume ──
+
+        // An approval_rejected decision interrupted before its step records
+        // and the terminal record leaves a journal that folds Cancelled with
+        // run_finished still missing. The startup pass enumerates it, the
+        // existing adopt-and-finish path completes it exactly once with the
+        // rejection's own OW-PERM-003 — and a second pass finds the Run
+        // ended and appends nothing.
+        [Test]
+        public void StartupPassCompletesInterruptedApprovalRejectWithPerm003()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.sp.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.sp.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.sp.m1 v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(runId).State);
+            Assert.IsTrue(live.Coordinator.Reject(runId, "osUser", "denied").Ok);
+
+            // The interruption point: run_accepted, approval_rejected — the
+            // step skip and the terminal record never reached disk.
+            TruncateJournal(live, runId, 2);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.IsFalse(boundary.Ended);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.sp.m1", fresh.Events), 'd');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(1, report.Runs.Count);
+            Assert.AreEqual(runId, report.Runs[0].RunId);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, report.Runs[0].Outcome);
+            Assert.AreEqual(RunState.Cancelled, report.Runs[0].State);
+
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(
+                0, RecordsOfType(journal, JournalRecordType.RunResumed).Count,
+                "the decided end completes without a run_resumed");
+            Assert.AreEqual(
+                1, RecordsOfType(journal, JournalRecordType.ApprovalRejected).Count,
+                "the journaled decision is never re-appended");
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(0, skipped[0].Step);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-PERM-003", (string?)data["summary"]?["code"],
+                "the terminal summary is the rejection's diagnostic");
+            Assert.IsTrue(Load(runId).Ended);
+
+            // A second startup pass — a new session again — finds the Run
+            // ended and appends nothing.
+            var bytes = JournalBytes(fresh, runId);
+            var again = Recover(NewFixture("session-resume-test-3"));
+            Assert.AreEqual(0, again.Runs.Count);
+            Assert.AreEqual(
+                bytes, JournalBytes(fresh, runId),
+                "a second recovery pass appends nothing to an ended Run");
+        }
+
+        // A review_resolved{abort} interrupted before its step consequences
+        // leaves the reviewed step journaled NeedsReview under a decided
+        // cancelled Run — and the abandoned lock.json record still naming it.
+        // The record is no stale residue (the journal's end marker is
+        // missing): the pass takes the Run over and completes the §E0
+        // NeedsReview -> Cancelled record, the Pending step's skip and the
+        // terminal record with the abort's OW-RUN-005.
+        [Test]
+        public void StartupPassCompletesInterruptedReviewAbortWithRun005()
+        {
+            var calls = new[] { 0 };
+            var verdicts = new Queue<ReconcileResult>(new ReconcileResult[]
+            {
+                new ReconcileResult.Unknown("State cannot be proven."),
+            });
+            var live = NewFixture();
+            live.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.sq.review", calls, 1, verdicts), 'd');
+            live.Register(() => new MarkerOperation("test.sq.m2", live.Events), 'e');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.sq.review", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 },
+                    retry: new RetryPolicy(MaxAttempts: 3, InitialBackoffMs: 500),
+                    idempotency: Idempotency.Reconcilable),
+                Step(1, "n2", "test.sq.m2", 'e',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Ticks(live, 1); // attempt 1 fails retryable; Reconcile Unknown -> needs_review
+            Assert.AreEqual(RunState.NeedsReview, Load(runId).State);
+            Assert.IsTrue(
+                live.Coordinator.ResolveReview(runId, ReviewDecision.Abort).Ok);
+
+            // The interruption point: the abort decision is durable but its
+            // step consequences never reached disk — run_accepted,
+            // run_started, step_started, step_needs_review, review_resolved.
+            // The real crash between review_resolved and run_finished also
+            // leaves the exclusion's owner record behind (the orderly end's
+            // release never ran); the live path here already emptied it, so
+            // it is written back exactly as the crash leaves it.
+            TruncateJournal(live, runId, 5);
+            live.Coordinator.Dispose();
+            WriteResidue(live, runId, Session);
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.IsFalse(boundary.Ended);
+            Assert.AreEqual(
+                runId, LockJsonRunId(live),
+                "the abandoned lock.json names the interrupted Run");
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.sq.review", calls, 1, verdicts), 'd');
+            fresh.Register(() => new MarkerOperation("test.sq.m2", fresh.Events), 'e');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(1, report.Runs.Count);
+            Assert.AreEqual(runId, report.Runs[0].RunId);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, report.Runs[0].Outcome);
+            Assert.AreEqual(RunState.Cancelled, report.Runs[0].State);
+
+            var journal = JournalRecords(fresh, runId);
+            var cancelled = RecordsOfType(journal, JournalRecordType.StepCancelled);
+            Assert.AreEqual(1, cancelled.Count);
+            Assert.AreEqual(0, cancelled[0].Step);
+            Assert.AreEqual(1, cancelled[0].Attempt);
+            Assert.AreEqual(
+                "aborted", (string?)((JObject)cancelled[0].Data.ToToken())["reason"]);
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(1, skipped[0].Step);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-RUN-005", (string?)data["summary"]?["code"],
+                "a started Run's cancelled end is the abort's diagnostic");
+            Assert.IsTrue(Load(runId).Ended);
+            Assert.IsNull(
+                LockJsonRunId(fresh),
+                "the orderly end emptied the record the takeover consumed");
+
+            var bytes = JournalBytes(fresh, runId);
+            var again = Recover(NewFixture("session-resume-test-3"));
+            Assert.AreEqual(0, again.Runs.Count);
+            Assert.AreEqual(bytes, JournalBytes(fresh, runId));
+        }
+
+        // The same abort interrupted one record later — after the reviewed
+        // step's step_cancelled reached disk but before the terminal
+        // record — completes through the startup pass with the same
+        // OW-RUN-005 and never a second step_cancelled.
+        [Test]
+        public void StartupPassCompletesInterruptedReviewAbortAfterJournaledStepCancel()
+        {
+            var calls = new[] { 0 };
+            var verdicts = new Queue<ReconcileResult>(new ReconcileResult[]
+            {
+                new ReconcileResult.Unknown("State cannot be proven."),
+            });
+            var live = NewFixture();
+            live.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.st.review", calls, 1, verdicts), 'd');
+            live.Register(() => new MarkerOperation("test.st.m2", live.Events), 'e');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.st.review", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 },
+                    retry: new RetryPolicy(MaxAttempts: 3, InitialBackoffMs: 500),
+                    idempotency: Idempotency.Reconcilable),
+                Step(1, "n2", "test.st.m2", 'e',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var runId = AcceptRun(live, Plan(steps));
+            Ticks(live, 1);
+            Assert.AreEqual(RunState.NeedsReview, Load(runId).State);
+            Assert.IsTrue(
+                live.Coordinator.ResolveReview(runId, ReviewDecision.Abort).Ok);
+
+            // The interruption point: the abort AND its step consequence are
+            // durable — run_accepted, run_started, step_started,
+            // step_needs_review, review_resolved, step_cancelled — the
+            // Pending step's skip and the terminal record never reached disk.
+            TruncateJournal(live, runId, 6);
+            live.Coordinator.Dispose();
+            WriteResidue(live, runId, Session);
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.IsFalse(boundary.Ended);
+            Assert.AreEqual(
+                StepState.Cancelled, boundary.Steps[0].State,
+                "the reviewed step's cancel is durable — no NeedsReview step remains");
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(
+                () => new ScriptFailReconcilingOperation(
+                    "test.st.review", calls, 1, verdicts), 'd');
+            fresh.Register(() => new MarkerOperation("test.st.m2", fresh.Events), 'e');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(1, report.Runs.Count);
+            Assert.AreEqual(runId, report.Runs[0].RunId);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, report.Runs[0].Outcome);
+            Assert.AreEqual(RunState.Cancelled, report.Runs[0].State);
+
+            var journal = JournalRecords(fresh, runId);
+            Assert.AreEqual(
+                1, RecordsOfType(journal, JournalRecordType.StepCancelled).Count,
+                "the journaled cancel is never journaled a second time");
+            var skipped = RecordsOfType(journal, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(1, skipped[0].Step);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual(
+                "OW-RUN-005", (string?)data["summary"]?["code"]);
+            Assert.IsTrue(Load(runId).Ended);
+
+            var bytes = JournalBytes(fresh, runId);
+            var again = Recover(NewFixture("session-resume-test-3"));
+            Assert.AreEqual(0, again.Runs.Count);
+            Assert.AreEqual(bytes, JournalBytes(fresh, runId));
+        }
+
+        // A Run whose cancelled end IS fully recorded — run_finished folded
+        // — is finished: the pass leaves it untouched, unreported and
+        // byte-identical.
+        [Test]
+        public void StartupPassLeavesAnEndedCancelledRunUntouched()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.su.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.su.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.su.m1 v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.IsTrue(live.Coordinator.Reject(runId, "osUser", "denied").Ok);
+            live.Coordinator.Dispose();
+            var boundary = Load(runId);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.IsTrue(boundary.Ended);
+            var before = JournalBytes(live, runId);
+
+            var fresh = NewFixture(Session2);
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(
+                0, report.Runs.Count,
+                "an ended terminal Run is not re-attached, reported or re-journaled");
+            Assert.AreEqual(0, report.Diagnostics.Count);
+            Assert.AreEqual(before, JournalBytes(fresh, runId));
+        }
+
+        // A lock.json record naming an unended cancelled Run is not stale
+        // residue — the journal's end marker is missing, so the folded
+        // Cancelled state proves nothing. The pass takes the recorded Run
+        // over (never releases the record on the false premise) and the
+        // orderly completion empties lock.json itself.
+        [Test]
+        public void StartupPassTakesOverAnUnendedCancelledRecordedRun()
+        {
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.sv.m1", live.Events), 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.sv.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.sv.m1 v1"),
+            };
+            var runId = AcceptRun(live, Plan(steps, approvals: approvals));
+            Assert.IsTrue(live.Coordinator.Reject(runId, "osUser", "denied").Ok);
+            TruncateJournal(live, runId, 2);
+            live.Coordinator.Dispose();
+            Assert.IsFalse(Load(runId).Ended);
+
+            // The residue the crash left: the unended cancelled Run is the
+            // recorded owner.
+            WriteResidue(live, runId, Session);
+            Assert.AreEqual(runId, LockJsonRunId(live));
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.sv.m1", fresh.Events), 'd');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(1, report.Runs.Count);
+            Assert.AreEqual(runId, report.Runs[0].RunId);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, report.Runs[0].Outcome);
+            Assert.AreEqual(RunState.Cancelled, report.Runs[0].State);
+
+            var journal = JournalRecords(fresh, runId);
+            var finished = RecordsOfType(journal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual("OW-PERM-003", (string?)data["summary"]?["code"]);
+            Assert.IsTrue(Load(runId).Ended);
+            Assert.IsNull(
+                LockJsonRunId(fresh),
+                "the orderly end emptied lock.json — the record was never" +
+                " released as stale while the Run was unfinished");
+        }
+
+        // ── F-R3-1: an unended approval_rejected Run never held the ─────
+        // ── exclusion — it must not count as a mutating claimant ───────
+
+        // The r3 regression the primary review caught: an unended
+        // approval_rejected Run was folded into the mutating set, so a
+        // legitimately Running Run — started while the first one waited
+        // AwaitingApproval, which holds no exclusion — tripped the §E2
+        // item 2 contradiction arm and ended NeedsReview instead of being
+        // taken over. With no lock.json record the pass must still take
+        // the single mutating Run over and resume it, while the
+        // never-started cancelled Run is completed exactly once through
+        // the same inactive re-attach machinery.
+        [Test]
+        public void StartupPassResumesRunningRunBesideInterruptedApprovalReject()
+        {
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.sw.m1", live.Events), 'd');
+            live.Register(() => new WaitOnceOperation("test.sw.wait", seen), 'e');
+            var awaitingSteps = new[]
+            {
+                Step(0, "n1", "test.sw.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.sw.m1 v1"),
+            };
+            var rejected = AcceptRun(live, Plan(awaitingSteps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(rejected).State);
+
+            // Run B starts while A waits — AwaitingApproval holds no
+            // exclusion, so B legitimately takes coordinator.lock and
+            // reaches Running with its wait journaled.
+            var runningSteps = new[]
+            {
+                Step(0, "n1", "test.sw.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", "test.sw.wait", 'e',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" }),
+            };
+            var running = AcceptRun(live, Plan(runningSteps));
+            Ticks(live, 1);
+            Assert.AreEqual(RunState.Running, Load(running).State);
+            Assert.AreEqual(StepState.Waiting, Load(running).Steps[1].State);
+
+            // A's rejection is journaled while B runs; the crash lands
+            // before the finish's step records and terminal record —
+            // run_accepted, approval_rejected.
+            Assert.IsTrue(live.Coordinator.Reject(rejected, "osUser", "denied").Ok);
+            TruncateJournal(live, rejected, 2);
+            live.Coordinator.Dispose();
+            var boundary = Load(rejected);
+            Assert.AreEqual(RunState.Cancelled, boundary.State);
+            Assert.IsFalse(boundary.Ended);
+
+            // The torn hand-over leaves no lock.json record — the pass
+            // arbitrates on the journals alone.
+            EmptyRecordedLockState(live);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.sw.m1", fresh.Events), 'd');
+            fresh.Register(() => new WaitOnceOperation("test.sw.wait", seen), 'e');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(2, report.Runs.Count);
+            var rejectedResult = report.Runs.First(r => r.RunId == rejected);
+            var runningResult = report.Runs.First(r => r.RunId == running);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, rejectedResult.Outcome);
+            Assert.AreEqual(RunState.Cancelled, rejectedResult.State);
+            Assert.AreEqual(
+                RunRecoveryOutcome.Resumed, runningResult.Outcome,
+                "the Running Run is taken over and resumed — never NeedsReview");
+            Assert.AreEqual(RunState.Running, runningResult.State);
+
+            // A completed exactly once with the rejection's own
+            // diagnostic — the same records the live path writes.
+            var rejectedJournal = JournalRecords(fresh, rejected);
+            Assert.AreEqual(
+                1, RecordsOfType(rejectedJournal, JournalRecordType.ApprovalRejected).Count,
+                "the journaled decision is never re-appended");
+            Assert.AreEqual(
+                1, RecordsOfType(rejectedJournal, JournalRecordType.StepSkipped).Count);
+            Assert.AreEqual(
+                0, RecordsOfType(rejectedJournal, JournalRecordType.RunResumed).Count);
+            var finished = RecordsOfType(rejectedJournal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual("OW-PERM-003", (string?)data["summary"]?["code"]);
+            Assert.IsTrue(Load(rejected).Ended);
+
+            // B resumed through §F4 item 6 — run_resumed once, the
+            // exclusion re-recorded for this session — and continues by
+            // polling the journaled wait to its terminal end.
+            var runningJournal = JournalRecords(fresh, running);
+            Assert.AreEqual(
+                1, RecordsOfType(runningJournal, JournalRecordType.RunResumed).Count);
+            Assert.AreEqual(RunState.Running, fresh.Coordinator.StateOf(running));
+            Assert.IsTrue(
+                fresh.Coordinator.HoldsRunLock(running),
+                "the hand-over keeps the exclusion held (SPEC §F4 item 6)");
+            AssertLockJsonNames(fresh, running, Session2);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 1);
+            Assert.AreEqual(RunState.Succeeded, Load(running).State);
+            Assert.AreEqual(
+                "{\"tick\":0}", seen[0]!.CanonicalText,
+                "the wait resumed by polling a fresh instance from the token alone");
+        }
+
+        // The same pair with the crash's real residue: lock.json names
+        // the Running Run — the owner record arbitrates the takeover it
+        // always arbitrated, and the never-started cancelled Run still
+        // completes beside it. Before the correction the record's own Run
+        // was taken over and then put back into the mutating set by the
+        // contradiction arm, ending both Runs NeedsReview.
+        [Test]
+        public void StartupPassResumesRecordedRunningRunBesideInterruptedApprovalReject()
+        {
+            var seen = new List<JsonValue?>();
+            var live = NewFixture();
+            live.Register(() => new MarkerOperation("test.sx.m1", live.Events), 'd');
+            live.Register(() => new WaitOnceOperation("test.sx.wait", seen), 'e');
+            var awaitingSteps = new[]
+            {
+                Step(0, "n1", "test.sx.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" }),
+            };
+            var approvals = new[]
+            {
+                new ApprovalRequirement("n1", "file_write", "test.sx.m1 v1"),
+            };
+            var rejected = AcceptRun(live, Plan(awaitingSteps, approvals: approvals));
+            Assert.AreEqual(RunState.AwaitingApproval, Load(rejected).State);
+
+            var runningSteps = new[]
+            {
+                Step(0, "n1", "test.sx.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", "test.sx.wait", 'e',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" }),
+            };
+            var running = AcceptRun(live, Plan(runningSteps));
+            Ticks(live, 1);
+            Assert.AreEqual(RunState.Running, Load(running).State);
+
+            Assert.IsTrue(live.Coordinator.Reject(rejected, "osUser", "denied").Ok);
+            TruncateJournal(live, rejected, 2);
+
+            // The real crash shape: the OS handle drops while lock.json
+            // still names the Run that legitimately held the exclusion.
+            live.Coordinator.Dispose();
+            Assert.AreEqual(
+                running, LockJsonRunId(live),
+                "the abandoned lock.json names the Running Run");
+            Assert.IsFalse(Load(rejected).Ended);
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new MarkerOperation("test.sx.m1", fresh.Events), 'd');
+            fresh.Register(() => new WaitOnceOperation("test.sx.wait", seen), 'e');
+            var report = Recover(fresh);
+
+            Assert.IsTrue(report.ExclusionHeld);
+            Assert.AreEqual(2, report.Runs.Count);
+            var rejectedResult = report.Runs.First(r => r.RunId == rejected);
+            var runningResult = report.Runs.First(r => r.RunId == running);
+            Assert.AreEqual(RunRecoveryOutcome.Resumed, rejectedResult.Outcome);
+            Assert.AreEqual(RunState.Cancelled, rejectedResult.State);
+            Assert.AreEqual(
+                RunRecoveryOutcome.Resumed, runningResult.Outcome,
+                "the recorded Running Run is taken over — never NeedsReview");
+            Assert.AreEqual(RunState.Running, runningResult.State);
+
+            var rejectedJournal = JournalRecords(fresh, rejected);
+            Assert.AreEqual(
+                1, RecordsOfType(rejectedJournal, JournalRecordType.StepSkipped).Count);
+            var finished = RecordsOfType(rejectedJournal, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            var data = (JObject)finished[0].Data.ToToken();
+            Assert.AreEqual("cancelled", (string?)data["state"]);
+            Assert.AreEqual("OW-PERM-003", (string?)data["summary"]?["code"]);
+            Assert.IsTrue(Load(rejected).Ended);
+
+            var runningJournal = JournalRecords(fresh, running);
+            Assert.AreEqual(
+                1, RecordsOfType(runningJournal, JournalRecordType.RunResumed).Count);
+            Assert.AreEqual(RunState.Running, fresh.Coordinator.StateOf(running));
+            Assert.IsTrue(fresh.Coordinator.HoldsRunLock(running));
+            AssertLockJsonNames(fresh, running, Session2);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 1);
+            Assert.AreEqual(RunState.Succeeded, Load(running).State);
+            Assert.AreEqual("{\"tick\":0}", seen[0]!.CanonicalText);
         }
     }
 }

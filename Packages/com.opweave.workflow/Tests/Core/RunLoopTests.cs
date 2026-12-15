@@ -267,6 +267,7 @@ namespace OpWeave.Core.Tests
                 Requirements,
                 Undo.Open,
                 () => OpWeaveBusy,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment,
                 monotonicTimerFactory: () =>
                     new FakeMonotonicTimer(MonotonicAdvancePerReadMs),
                 releaseResource: (_, resource) =>
@@ -482,6 +483,42 @@ namespace OpWeave.Core.Tests
             public void Cancel(StepContext ctx)
             {
             }
+        }
+
+        /// <summary>A Waitable that opts into the internal timeout
+        /// NeedsReview seam. It never reaches Poll in the timeout test;
+        /// Cancel remains the best-effort call the SPEC requires first.</summary>
+        private sealed class TimeoutReviewWaitableOperation : IOperation, ITimeoutNeedsReview
+        {
+            internal int CancelCalls;
+
+            public OperationDescriptor Descriptor { get; } = Op
+                .Define("test.dummy.timeout_review", 1)
+                .Summary("Waits until the timeout review seam is exercised.")
+                .Effects(EffectNames.Read)
+                .Idempotency(Idempotency.Idempotent)
+                .Build()
+                with { ExecutionMode = ExecutionMode.Waitable };
+
+            public IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx) =>
+                Array.Empty<Diagnostic>();
+
+            public PreflightResult Preflight(StepContext ctx) =>
+                new PreflightResult(
+                    Array.Empty<Diagnostic>(), Array.Empty<PlannedChange>(), Json("{}"));
+
+            public StepResult Execute(StepContext ctx) =>
+                StepResult.Waiting(Json("{\"uncertain\":true}"), "uncertain wait", 1);
+
+            public StepResult Poll(StepContext ctx) =>
+                StepResult.Waiting(ctx.ResumeToken!, "uncertain wait", 1);
+
+            public ReconcileResult Reconcile(StepContext ctx, JsonValue snapshot) =>
+                new ReconcileResult.Unknown("This fixture never reconciles.");
+
+            public void Cancel(StepContext ctx) => CancelCalls++;
+
+            public bool RequiresNeedsReviewOnTimeout(StepContext ctx) => true;
         }
 
         /// <summary>An Immediate carrying a declared Requirement — the
@@ -1131,6 +1168,36 @@ namespace OpWeave.Core.Tests
                     "run_finished",
                 },
                 fixture.Events);
+        }
+
+        [Test]
+        public void TimeoutNeedsReviewSeamJournalsOwRun004NeedsReviewWithoutRetry()
+        {
+            var fixture = NewFixture();
+            var waitable = new TimeoutReviewWaitableOperation();
+            fixture.Register(waitable, 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.dummy.timeout_review", 'd', timeoutSeconds: 1),
+            };
+            var runId = AcceptRun(fixture, Plan(steps));
+
+            Assert.IsTrue(fixture.Loop.Tick().Ok);
+            Assert.AreEqual(1, RecordsOfType(fixture, JournalRecordType.StepWaiting).Count);
+
+            fixture.Clock.Advance(TimeSpan.FromSeconds(2));
+            Assert.IsTrue(fixture.Loop.Tick().Ok);
+
+            Assert.AreEqual(1, waitable.CancelCalls,
+                "the timeout still invokes Cancel before closing the wait");
+            var reviews = RecordsOfType(fixture, JournalRecordType.StepNeedsReview);
+            Assert.AreEqual(1, reviews.Count);
+            Assert.AreEqual("OW-RUN-004", (string?)DataOf(reviews[0])["error"]);
+            Assert.AreEqual(0, RecordsOfType(fixture, JournalRecordType.StepFailed).Count,
+                "the uncertain timeout is not an automatic failure");
+            Assert.AreEqual(1, RecordsOfType(fixture, JournalRecordType.StepStarted).Count,
+                "the uncertain timeout is not automatically re-executed");
+            Assert.AreEqual(RunState.NeedsReview, fixture.Coordinator.StateOf(runId));
         }
 
         // ── 2026-11-06 owner decision: not_compiling waits, never fails ──────

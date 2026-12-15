@@ -1,0 +1,43 @@
+{
+  "schemaVersion": "1.0",
+  "id": "interop.presence.null.empty",
+  "title": null,
+  "description": "",
+  "tags": [],
+  "outputs": [],
+  "nodes": [
+    {
+      "id": "start",
+      "operation": "core.start",
+      "version": 1
+    },
+    {
+      "id": "alpha",
+      "operation": "test.interop.alpha",
+      "version": 1,
+      "parameters": {
+        "config": {},
+        "opt": null,
+        "name": "Alpha"
+      }
+    },
+    {
+      "id": "beta",
+      "operation": "test.interop.beta",
+      "version": 1,
+      "parameters": {}
+    }
+  ],
+  "controlEdges": [
+    {
+      "from": "start",
+      "to": "alpha"
+    },
+    {
+      "from": "alpha",
+      "to": "beta"
+    }
+  ],
+  "dataEdges": [],
+  "inputBindings": []
+}

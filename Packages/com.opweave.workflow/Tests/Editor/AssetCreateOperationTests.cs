@@ -3,6 +3,9 @@
 // T-W2.7-03 [Edit] tests: local:T-W2.7-03:asset-create-ops and
 // local:T-W2.7-03:asset-create-reconcile for unity.asset.create_material and
 // unity.asset.create_scriptable_object (SPEC §I.3, §G7 items 4 and 7, §F5).
+// T-W2.7-07 adds the exact-Vector4 evidence regression
+// (local:T-W2.7-07:material-vector-exactness and
+// local:T-W2.7-07:material-reconcile-regression, Issue #252).
 //
 // Coverage:
 //  - create_material: a Material is created with the requested shader and
@@ -600,6 +603,142 @@ namespace OpWeave.UnityAdapter.Tests
             AssertUnknown(
                 new CreateMaterialOperation().Reconcile(context, JsonValue.From(deadShader)),
                 "shader");
+        }
+
+        // ══ T-W2.7-07 — exact Vector4 evidence (Issue #252) ════════════
+
+        // One shared predicate feeds the execute read-back and the §F5
+        // comparison: identical vectors match; a small but representable
+        // difference in a single component — or in several at once — does
+        // not. Every perturbation below stays inside Unity's approximate
+        // '==' band, exactly the false-success window of the defect.
+        private const float SmallVectorDelta = 1e-6f;
+
+        [Test]
+        public void Material_VectorEvidence_ExactComparison()
+        {
+            var expected = new Vector4(1f, 2.5f, 3f, 4f);
+            Assert.That(
+                CreateMaterialOperation.VectorMatches(expected, expected), Is.True,
+                "identical components match");
+
+            AssertVectorPerturbationDetected(
+                expected + new Vector4(SmallVectorDelta, 0f, 0f, 0f), expected, "x");
+            AssertVectorPerturbationDetected(
+                expected - new Vector4(0f, SmallVectorDelta, 0f, 0f), expected, "y");
+            AssertVectorPerturbationDetected(
+                expected + new Vector4(0f, 0f, SmallVectorDelta, 0f), expected, "z");
+            AssertVectorPerturbationDetected(
+                expected - new Vector4(0f, 0f, 0f, SmallVectorDelta), expected, "w");
+            AssertVectorPerturbationDetected(
+                expected + new Vector4(
+                    SmallVectorDelta, SmallVectorDelta, -SmallVectorDelta, -SmallVectorDelta),
+                expected, "all four components");
+        }
+
+        // A perturbation inside Unity's approximate '==' band must still
+        // count as a difference for exact evidence — and the check must
+        // hold in both argument orders.
+        private static void AssertVectorPerturbationDetected(
+            Vector4 perturbed, Vector4 expected, string what)
+        {
+            Assert.That(perturbed == expected, Is.True,
+                what + ": the fixture perturbation must stay inside Unity's " +
+                "approximate '==' band to prove the defect it regresses");
+            Assert.That(
+                CreateMaterialOperation.VectorMatches(perturbed, expected), Is.False,
+                what + ": a representable difference is not the step's output");
+            Assert.That(
+                CreateMaterialOperation.VectorMatches(expected, perturbed), Is.False,
+                what + ": the predicate is symmetric");
+        }
+
+        // One perturbed copy of the vector: a small move on the named
+        // single component (0..3 = x..w, alternating directions), or an
+        // alternating-sign move on all four components otherwise.
+        private static Vector4 PerturbedVector(Vector4 v, int component)
+        {
+            switch (component)
+            {
+                case 0: v.x += SmallVectorDelta; break;
+                case 1: v.y -= SmallVectorDelta; break;
+                case 2: v.z += SmallVectorDelta; break;
+                case 3: v.w -= SmallVectorDelta; break;
+                default:
+                    v.x += SmallVectorDelta;
+                    v.y += SmallVectorDelta;
+                    v.z -= SmallVectorDelta;
+                    v.w -= SmallVectorDelta;
+                    break;
+            }
+            return v;
+        }
+
+        // An unmodified artifact whose declared vector reads back exactly
+        // is the §F5 row's only positive outcome: Completed with the
+        // uninterrupted run's outputs.
+        [Test]
+        public void Material_Reconcile_UnmodifiedVectorArtifact_ReturnsCompleted()
+        {
+            var shaderName = CreateProbeShader();
+            var path = ProbeFolder + "/VecDone.mat";
+            var properties =
+                "{ \"_Offset\": {\"x\": 1, \"y\": 2.5, \"z\": 3, \"w\": 4} }";
+            var context = MaterialContext(path, shaderName, properties);
+            var snapshot = new CreateMaterialOperation().Preflight(context).Snapshot;
+            Assert.That(
+                new CreateMaterialOperation().Execute(
+                    MaterialContext(path, shaderName, properties)).Kind,
+                Is.EqualTo(StepResultKind.Succeeded),
+                "the uninterrupted run must have produced the artifact");
+
+            var verdict = new CreateMaterialOperation().Reconcile(context, snapshot);
+
+            Assert.That(verdict, Is.TypeOf<ReconcileResult.Completed>(),
+                () => verdict is ReconcileResult.Unknown u ? u.Reason : null);
+        }
+
+        // A Material vector changed after the step — a small but
+        // representable difference in one component or several — is not
+        // the step's output: Unknown/NeedsReview, never Completed (§F5).
+        // Each perturbation stays inside Unity's approximate '==' band,
+        // the false 'Completed' the approximate comparison produced.
+        [TestCase(0, TestName = "Material_Reconcile_SmallVectorMutation_X_ReturnsUnknown")]
+        [TestCase(1, TestName = "Material_Reconcile_SmallVectorMutation_Y_ReturnsUnknown")]
+        [TestCase(2, TestName = "Material_Reconcile_SmallVectorMutation_Z_ReturnsUnknown")]
+        [TestCase(3, TestName = "Material_Reconcile_SmallVectorMutation_W_ReturnsUnknown")]
+        [TestCase(4, TestName = "Material_Reconcile_SmallVectorMutation_Multi_ReturnsUnknown")]
+        public void Material_Reconcile_SmallVectorMutation_ReturnsUnknown(int component)
+        {
+            var shaderName = CreateProbeShader();
+            var path = ProbeFolder + "/VecMutated.mat";
+            var properties =
+                "{ \"_Offset\": {\"x\": 1, \"y\": 2.5, \"z\": 3, \"w\": 4} }";
+            var context = MaterialContext(path, shaderName, properties);
+            var snapshot = new CreateMaterialOperation().Preflight(context).Snapshot;
+            Assert.That(
+                new CreateMaterialOperation().Execute(
+                    MaterialContext(path, shaderName, properties)).Kind,
+                Is.EqualTo(StepResultKind.Succeeded));
+
+            var expected = new Vector4(1f, 2.5f, 3f, 4f);
+            var perturbed = PerturbedVector(expected, component);
+            Assert.That(perturbed == expected, Is.True,
+                "the fixture perturbation must stay inside Unity's approximate '==' band");
+            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            material!.SetVector("_Offset", perturbed);
+            AssetDatabase.SaveAssetIfDirty(material);
+            Assert.That(material.GetVector("_Offset"), Is.EqualTo(perturbed),
+                "the mutation must land on the persisted artifact");
+
+            var verdict = new CreateMaterialOperation().Reconcile(context, snapshot);
+
+            AssertUnknown(verdict, "does not match");
+            Assert.That(AssetDatabase.LoadAssetAtPath<Material>(path), Is.Not.Null,
+                "a mutated artifact is left untouched");
+            Assert.That(
+                Directory.GetFiles(PhysicalPath(ProbeFolder), "*.mat"), Has.Length.EqualTo(1),
+                "no duplicate artifact was created");
         }
 
         // ══ unity.asset.create_scriptable_object — Execute ═════════════

@@ -2,11 +2,9 @@
 
 using System;
 using System.Collections.Generic;
-using OpWeave.Core;
-using OpWeave.Core.Migration;
 using OpWeave.Core.Registry;
 
-namespace OpWeave.AgentApi
+namespace OpWeave.Core.Migration
 {
     /// <summary>
     /// The production <see cref="IOperationMigrationCatalog"/>: projects one
@@ -61,7 +59,8 @@ namespace OpWeave.AgentApi
                 versions.Add(new RegisteredOperationVersion(
                     registered.Descriptor.Version,
                     migration,
-                    migration is null ? s_noRenames : renames?.PortRenames));
+                    migration is null ? s_noRenames : renames?.PortRenames,
+                    OperationVersionPorts.FromDescriptor(registered.Descriptor)));
             }
             return versions;
         }

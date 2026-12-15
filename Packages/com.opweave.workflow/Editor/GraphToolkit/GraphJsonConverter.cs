@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using OpWeave.Core;
 using OpWeave.Core.Model;
+using OpWeave.DocumentServices;
 using Unity.GraphToolkit.Editor;
 using UnityEngine;
 
@@ -101,7 +102,7 @@ namespace OpWeave.GraphToolkit
     /// export collects one OW-UNITY-002 diagnostic per affected carried
     /// item naming it and its reason, so
     /// <see cref="GraphJsonFile.SaveToFile"/> refuses the write as
-    /// <see cref="GraphJsonSaveStatus.InvalidGraph"/> unless the human
+    /// <see cref="DocumentSaveStatus.InvalidDocument"/> unless the human
     /// explicitly overwrites — which drops the affected items by choice.
     /// One an identical live wire already covers is not duplicated. A
     /// carrier payload that cannot be decoded at all — a malformed
@@ -166,7 +167,10 @@ namespace OpWeave.GraphToolkit
         /// record (SPEC §H7.2).
         /// </summary>
         /// <exception cref="ArgumentNullException">Either argument is null.</exception>
-        internal static void Import(OpWeaveGraph graph, WorkflowDocument document)
+        internal static void Import(
+            OpWeaveGraph graph,
+            WorkflowDocument document,
+            string? pendingMigrationJson = null)
         {
             if (graph is null)
             {
@@ -189,6 +193,7 @@ namespace OpWeave.GraphToolkit
                     graph.RemoveVariable(variable, true);
                 }
                 graph.carriedJson = "";
+                graph.pendingMigrationJson = pendingMigrationJson ?? "";
 
                 var context = new ImportContext(graph, document);
                 AddNodes(context);
@@ -226,6 +231,18 @@ namespace OpWeave.GraphToolkit
                 // that is absent, unissued or no longer sole, and are never
                 // import-created.
                 graph.importedTokens = context.IssuedTokens;
+                // Migration consent uses the canonical post-import buffer as
+                // its zero point (T-W5.3-25). The fingerprint is calculated
+                // only after every destructible node/variable/wire/carrier
+                // field above is final. If even the canonical vocabulary
+                // cannot be accounted for, store no proof; a later migration
+                // preview then fails closed instead of guessing.
+                graph.canonicalImportFingerprint =
+                    GraphMigrationBufferGuard.FingerprintDestructibleState(
+                        graph, out var canonicalFingerprintReason) is { } fingerprint &&
+                    canonicalFingerprintReason.Length == 0
+                        ? fingerprint
+                        : "";
             }
             finally
             {
@@ -517,6 +534,8 @@ namespace OpWeave.GraphToolkit
                 throw new ArgumentNullException(nameof(baseDocument));
             }
 
+            baseDocument = GraphMigrationOverlay.NonOwnedBaseForExport(graph, baseDocument, out var migrationOverlayDiagnostics);
+
             var nodes = new List<NodeData>();
             var controlEdges = new List<ControlEdge>();
             var dataEdges = new List<DataEdge>();
@@ -532,7 +551,7 @@ namespace OpWeave.GraphToolkit
             // carriedJson or OwValue payload) travel it alike, so a
             // successful export still refuses the write unless the human
             // explicitly overwrites (SPEC §0.6 SG-17).
-            var carriedRefusals = new List<Diagnostic>();
+            var carriedRefusals = new List<Diagnostic>(migrationOverlayDiagnostics);
 
             foreach (var node in graph.GetNodes())
             {
@@ -567,7 +586,10 @@ namespace OpWeave.GraphToolkit
                         StringOf(extras?["importedAs"]),
                         provenance.IsImportCreated(ImportTokenOf(node)));
                     nodeData.Parameters = CollectParameters(
-                        node, nodeId, dataEdges, inputBindings, carriedRefusals);
+                        node, nodeId, dataEdges, inputBindings, carriedRefusals)
+                        ?? (nodeData.ParametersPresence == MemberPresence.Present
+                            ? NewParameters()
+                            : null);
                     var carried = ReadCarried(
                         extras?["carried"],
                         $"carried extras of node '{nodeId}'",
@@ -631,13 +653,20 @@ namespace OpWeave.GraphToolkit
                 .Select(DecodeInput)
                 .ToList();
             var outputRecords = outputs
-                .Select(pair => new WorkflowOutput(
-                    pair.Key,
-                    pair.Value.Sources
-                        .OrderBy(p => p.Node, StringComparer.Ordinal)
-                        .ThenBy(p => p.Port, StringComparer.Ordinal)
-                        .First(),
-                    DecodeOutputDescription(pair.Value.Variable)))
+                .Select(pair =>
+                {
+                    var description = DecodeOutputDescription(pair.Value.Variable);
+                    return new WorkflowOutput(
+                        pair.Key,
+                        pair.Value.Sources
+                            .OrderBy(p => p.Node, StringComparer.Ordinal)
+                            .ThenBy(p => p.Port, StringComparer.Ordinal)
+                            .First(),
+                        description.Description)
+                    {
+                        DescriptionPresence = description.Presence,
+                    };
+                })
                 .ToList();
 
             // Re-emit the content the last import could not apply (SPEC §0.6
@@ -716,25 +745,42 @@ namespace OpWeave.GraphToolkit
                 SchemaVersion = baseDocument.SchemaVersion,
                 Id = baseDocument.Id,
                 Title = baseDocument.Title,
+                TitlePresence = baseDocument.TitlePresence,
                 Description = baseDocument.Description,
-                // tags is not GUI-owned: its value comes verbatim from the
-                // base document. Member-level presence (an explicit
-                // "tags": [] versus no member) cannot be expressed in the
-                // document model; it is carried from the current file by the
-                // save path (GraphJsonFile.SaveToFile, SPEC §0.6 SG-17).
-                Tags = baseDocument.Tags.Count == 0 ? null : new List<string>(baseDocument.Tags),
-                Inputs = inputs.Count == 0 ? null : inputs,
-                Outputs = outputRecords.Count == 0 ? null : outputRecords,
+                DescriptionPresence = baseDocument.DescriptionPresence,
+                // tags is not GUI-owned: its value and §A2 member presence
+                // come verbatim from the base document — an explicit
+                // "tags": [] or null is the lexical state the file carried,
+                // never collapsed to absent (OD-08); the save path's
+                // lexical carry then keeps the written bytes
+                // (GraphJsonFile.SaveToFile, SPEC §0.6 SG-17).
+                Tags = baseDocument.TagsPresence == MemberPresence.Present
+                    ? new List<string>(baseDocument.Tags)
+                    : null,
+                TagsPresence = baseDocument.TagsPresence,
+                Inputs = ProducedMember(inputs, baseDocument.InputsPresence),
+                InputsPresence = baseDocument.InputsPresence,
+                Outputs = ProducedMember(outputRecords, baseDocument.OutputsPresence),
+                OutputsPresence = baseDocument.OutputsPresence,
                 Nodes = nodes,
                 ControlEdges = controlEdges,
-                DataEdges = dataEdges.Count == 0 ? null : dataEdges,
-                InputBindings = inputBindings.Count == 0 ? null : inputBindings,
+                DataEdges = ProducedMember(dataEdges, baseDocument.DataEdgesPresence),
+                DataEdgesPresence = baseDocument.DataEdgesPresence,
+                InputBindings = ProducedMember(inputBindings, baseDocument.InputBindingsPresence),
+                InputBindingsPresence = baseDocument.InputBindingsPresence,
                 // The graph owns every node position; notes have no graph
                 // element, so the base document's notes are kept rather than
                 // silently dropped (SPEC §A8 shape requires both members).
-                Layout = new LayoutInfo(
-                    layoutNodes,
-                    baseDocument.Layout?.Notes ?? Array.Empty<LayoutNote>()),
+                // The member's presence state comes from the base document:
+                // absent stays absent instead of materializing an empty
+                // layout, explicit-empty stays explicit (OD-08).
+                Layout = layoutNodes.Count != 0 ||
+                    baseDocument.LayoutPresence == MemberPresence.Present
+                        ? new LayoutInfo(
+                            layoutNodes,
+                            baseDocument.Layout?.Notes ?? Array.Empty<LayoutNote>())
+                        : null,
+                LayoutPresence = baseDocument.LayoutPresence,
                 Extensions = extensions.Count == 0 ? null : extensions,
             };
             var created = WorkflowDocument.Create(data);
@@ -865,6 +911,15 @@ namespace OpWeave.GraphToolkit
         private static Dictionary<string, JToken> NewParameters() =>
             new Dictionary<string, JToken>(StringComparer.Ordinal);
 
+        // The §A2 member-presence rule for a produced list member: the
+        // export emits the produced content while it has any, supplies the
+        // explicit-empty state only when the base document actually carried
+        // it, and never materializes an absent member (OD-08). The JSON
+        // null state rides the marker alone, like the serializer's own
+        // normalization.
+        private static List<T>? ProducedMember<T>(List<T> produced, MemberPresence presence) =>
+            produced.Count == 0 && presence != MemberPresence.Present ? null : produced;
+
         // The port constant payload is Canonical JSON text (SPEC §H7.2): an
         // empty payload carries no parameter, and a non-empty unparseable
         // one is a malformed carrier the caller diagnoses rather than
@@ -899,6 +954,27 @@ namespace OpWeave.GraphToolkit
             {
                 extras["label"] = node.Label;
             }
+            else if (node.LabelPresence == MemberPresence.Null)
+            {
+                // SPEC §A2 member presence (OD-08): the lexical state of
+                // the member is document content the graph has no carrier
+                // for — an explicit "label": null rides the extras carrier
+                // as the JSON literal, exactly like the policy scalars and
+                // the parameters member below.
+                extras["label"] = JValue.CreateNull();
+            }
+            if (node.ParametersPresence == MemberPresence.Null)
+            {
+                extras["parameters"] = JValue.CreateNull();
+            }
+            else if (node.ParametersPresence == MemberPresence.Present &&
+                node.Parameters.Count == 0)
+            {
+                // The explicit-empty state: present-but-empty parameters
+                // can never ride a port constant, so the carrier keeps a
+                // bare object as the marker of a "parameters": {} member.
+                extras["parameters"] = new JObject();
+            }
             if (node.Policy is not null)
             {
                 var policy = new JObject();
@@ -906,9 +982,17 @@ namespace OpWeave.GraphToolkit
                 {
                     policy["timeoutSeconds"] = node.Policy.TimeoutSeconds.Value;
                 }
+                else if (node.Policy.TimeoutSecondsPresence == MemberPresence.Null)
+                {
+                    policy["timeoutSeconds"] = JValue.CreateNull();
+                }
                 if (node.Policy.MaxAttempts is not null)
                 {
                     policy["maxAttempts"] = node.Policy.MaxAttempts.Value;
+                }
+                else if (node.Policy.MaxAttemptsPresence == MemberPresence.Null)
+                {
+                    policy["maxAttempts"] = JValue.CreateNull();
                 }
                 extras["policy"] = policy;
             }
@@ -1016,19 +1100,50 @@ namespace OpWeave.GraphToolkit
             {
                 node.Label = (string?)((JValue)label).Value;
             }
-            else if (label is not null && label.Type != JTokenType.Null)
+            else if (label is { Type: JTokenType.Null })
+            {
+                // The §A2 explicit-null presence marker the carrier
+                // recorded (SPEC §A2, OD-08).
+                node.LabelPresence = MemberPresence.Null;
+            }
+            else if (label is not null)
             {
                 diagnostics.Add(MalformedCarrier(
                     $"extras of node '{nodeId}'",
                     "the \"label\" member is not a string",
                     nodeId));
             }
+            var parameters = extras["parameters"];
+            if (parameters is { Type: JTokenType.Null })
+            {
+                node.ParametersPresence = MemberPresence.Null;
+            }
+            else if (parameters is JObject { Count: 0 })
+            {
+                // The explicit-empty marker: the member was "parameters":
+                // {} — the export emits the empty object when the graph
+                // produces no constants of its own.
+                node.ParametersPresence = MemberPresence.Present;
+            }
+            else if (parameters is not null)
+            {
+                diagnostics.Add(MalformedCarrier(
+                    $"extras of node '{nodeId}'",
+                    "the \"parameters\" member is not a presence marker",
+                    nodeId));
+            }
             var policy = extras["policy"];
             if (policy is JObject policyObject)
             {
-                node.Policy = new NodePolicy(
-                    OptionalInt(policyObject, "timeoutSeconds", diagnostics, nodeId),
-                    OptionalInt(policyObject, "maxAttempts", diagnostics, nodeId));
+                var timeout = OptionalPolicyScalar(
+                    policyObject, "timeoutSeconds", diagnostics, nodeId);
+                var attempts = OptionalPolicyScalar(
+                    policyObject, "maxAttempts", diagnostics, nodeId);
+                node.Policy = new NodePolicy(timeout.Value, attempts.Value)
+                {
+                    TimeoutSecondsPresence = timeout.Presence,
+                    MaxAttemptsPresence = attempts.Presence,
+                };
             }
             else if (policy is not null && policy.Type != JTokenType.Null)
             {
@@ -1040,26 +1155,36 @@ namespace OpWeave.GraphToolkit
         }
 
         // A policy timeout/attempts member decodes only as an integer; a
+        // JSON null is the §A2 explicit-null presence marker, and a
         // present member of another type is malformed carried content —
         // diagnosed like every other type-mismatched extras member (SPEC
         // §0.6 SG-17).
-        private static int? OptionalInt(
+        private static (int? Value, MemberPresence Presence) OptionalPolicyScalar(
             JObject policy, string name, List<Diagnostic> diagnostics, string nodeId)
         {
             var member = policy[name];
-            if (member is null || member.Type == JTokenType.Null)
+            if (member is null)
             {
-                return null;
+                return (null, MemberPresence.Absent);
+            }
+            if (member.Type == JTokenType.Null)
+            {
+                return (null, MemberPresence.Null);
             }
             if (member.Type == JTokenType.Integer)
             {
-                return (int?)Convert.ToInt64(((JValue)member).Value, CultureInfo.InvariantCulture);
+                // The marker records only the explicit-null distinction; a
+                // non-null value's Present state is implied by the value
+                // itself — the same two-state marker Core records (§A2).
+                return ((int?)Convert.ToInt64(
+                        ((JValue)member).Value, CultureInfo.InvariantCulture),
+                    MemberPresence.Absent);
             }
             diagnostics.Add(MalformedCarrier(
                 $"extras of node '{nodeId}'",
                 $"the \"{name}\" member of \"policy\" is not an integer",
                 nodeId));
-            return null;
+            return (null, MemberPresence.Absent);
         }
 
         private static string EncodeInputPayload(WorkflowInput input, string importToken)
@@ -1084,6 +1209,13 @@ namespace OpWeave.GraphToolkit
             {
                 payload["description"] = input.Description;
             }
+            else if (input.DescriptionPresence == MemberPresence.Null)
+            {
+                // §A2 member presence (OD-08): the explicit-null lexical
+                // state is document content, so it rides the variable
+                // payload like every other carried member.
+                payload["description"] = JValue.CreateNull();
+            }
             return JsonValue.From(payload).CanonicalText;
         }
 
@@ -1099,7 +1231,8 @@ namespace OpWeave.GraphToolkit
                     : DefaultInputType;
                 var required = payloadObject["required"] is { Type: JTokenType.Boolean } requiredToken
                     && (bool)((JValue)requiredToken).Value!;
-                var description = payloadObject["description"] is { Type: JTokenType.String } descriptionToken
+                var descriptionToken = payloadObject["description"];
+                var description = descriptionToken is { Type: JTokenType.String }
                     ? (string?)((JValue)descriptionToken).Value
                     : null;
                 return new WorkflowInput(
@@ -1107,7 +1240,12 @@ namespace OpWeave.GraphToolkit
                     type,
                     required,
                     payloadObject["default"] is { } defaultToken ? JsonValue.From(defaultToken) : null,
-                    description);
+                    description)
+                {
+                    DescriptionPresence = descriptionToken is { Type: JTokenType.Null }
+                        ? MemberPresence.Null
+                        : MemberPresence.Absent,
+                };
             }
             return new WorkflowInput(id, DefaultInputType, false);
         }
@@ -1126,6 +1264,10 @@ namespace OpWeave.GraphToolkit
             if (output.Description is not null)
             {
                 payload["description"] = output.Description;
+            }
+            else if (output.DescriptionPresence == MemberPresence.Null)
+            {
+                payload["description"] = JValue.CreateNull();
             }
             return JsonValue.From(payload).CanonicalText;
         }
@@ -1159,13 +1301,28 @@ namespace OpWeave.GraphToolkit
                 ? StringOf(payloadObject["importToken"])
                 : null;
 
-        private static string? DecodeOutputDescription(IVariable variable) =>
-            variable.TryGetDefaultValue<OwValue>(out var payload) &&
-            TryParse(payload?.json, out var token) &&
-            token is JObject payloadObject &&
-            payloadObject["description"] is { Type: JTokenType.String } description
-                ? (string?)((JValue)description).Value
-                : null;
+        // The description string plus its §A2 member-presence marker: a
+        // JSON null in the payload is the explicit-null marker the
+        // encoder recorded (OD-08).
+        private static (string? Description, MemberPresence Presence) DecodeOutputDescription(
+            IVariable variable)
+        {
+            if (variable.TryGetDefaultValue<OwValue>(out var payload) &&
+                TryParse(payload?.json, out var token) &&
+                token is JObject payloadObject)
+            {
+                var member = payloadObject["description"];
+                if (member is { Type: JTokenType.String })
+                {
+                    return ((string?)((JValue)member).Value, MemberPresence.Absent);
+                }
+                if (member is { Type: JTokenType.Null })
+                {
+                    return (null, MemberPresence.Null);
+                }
+            }
+            return (null, MemberPresence.Absent);
+        }
 
         // ── SG-17 carrier: content the graph cannot hold ───────────────────
         //
@@ -1858,7 +2015,10 @@ namespace OpWeave.GraphToolkit
                         when DecodeOutput(wire.Item) is { } output:
                         var renamed = new WorkflowOutput(
                             Rename(output.Id, outputIds), RenamePortRef(output.From, nodes),
-                            output.Description);
+                            output.Description)
+                        {
+                            DescriptionPresence = output.DescriptionPresence,
+                        };
                         if (emittedOutputIds.Add(renamed.Id))
                         {
                             outputs.Add(renamed);
@@ -1964,6 +2124,13 @@ namespace OpWeave.GraphToolkit
             {
                 item["description"] = output.Description;
             }
+            else if (output.DescriptionPresence == MemberPresence.Null)
+            {
+                // §A2 member presence (OD-08): a carried outputs[] record
+                // keeps the explicit-null lexical state verbatim, exactly
+                // as EncodeOutputPayload records it on the variable.
+                item["description"] = JValue.CreateNull();
+            }
             return item;
         }
 
@@ -2007,7 +2174,14 @@ namespace OpWeave.GraphToolkit
             var description = OptionalString(item, "description", out var malformed);
             return id is null || from is null || malformed
                 ? null
-                : new WorkflowOutput(id, from, description);
+                : new WorkflowOutput(id, from, description)
+                {
+                    // A carried wire's verbatim "description": null is the
+                    // §A2 explicit-null state, not an absent member (OD-08).
+                    DescriptionPresence = item["description"] is { Type: JTokenType.Null }
+                        ? MemberPresence.Null
+                        : MemberPresence.Absent,
+                };
         }
 
         private static PortRef? DecodePortRef(JToken? token)

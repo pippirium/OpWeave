@@ -836,5 +836,143 @@ namespace OpWeave.Core.Tests
             var data = (JObject)accepted.Record!.Data.ToToken();
             Assert.AreEqual("human", (string?)data["actor"]);
         }
+
+        // ── Durable create (T-W1.7-10) ─────────────────────────────────
+
+        // The durable create's ordering, recorded through the
+        // directory-sync and replace seams — both forwarding to the real
+        // operations: every ancestor the create materializes has its
+        // entry synced inside its parent BEFORE the authoritative file
+        // bytes land; the Run directory's own sync — the file-NAME
+        // publish — lands after the five initial publishes (the three
+        // create-only fsyncs and the two slot replaces) and before the
+        // create reports success.
+        [Test]
+        public void DurableCreatePublishesAncestorsThenFileEntriesBeforeTheCacheWrites()
+        {
+            var store = Store();
+            var runId = Identifiers.NewRunId();
+            var runDir = RunDir(runId);
+            var events = new List<string>();
+            var ancestorSyncBeforeFiles = false;
+            var filesPresentAtRunDirSync = false;
+            store.DirectorySyncStep = directory =>
+            {
+                events.Add("dirsync:" + directory);
+                if (string.Equals(
+                        directory, runDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The file-entry sync sees all five initial files
+                    // already on disk.
+                    filesPresentAtRunDirSync =
+                        File.Exists(Path.Combine(runDir, "plan.json")) &&
+                        File.Exists(Path.Combine(runDir, "workflow.json")) &&
+                        File.Exists(Path.Combine(runDir, "journal.ndjson")) &&
+                        File.Exists(Path.Combine(runDir, "state.json")) &&
+                        File.Exists(Path.Combine(runDir, "changes.json"));
+                }
+                else
+                {
+                    // An ancestor-entry sync runs while the Run directory
+                    // exists but before any authoritative file lands.
+                    ancestorSyncBeforeFiles |= Directory.Exists(runDir) &&
+                        !File.Exists(Path.Combine(runDir, "plan.json"));
+                }
+                DurableRename.SyncDirectory(directory);
+            };
+            store.ReplaceStepProbe = (temp, path, targetExists) =>
+            {
+                events.Add("replace:" + Path.GetFileName(path));
+                return null;
+            };
+
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+
+            var runsDir = Path.GetDirectoryName(runDir)!;
+            Assert.AreEqual(6, events.Count,
+                "two ancestor-entry syncs, two slot replaces, one file-entry " +
+                "sync, one index replace: " + string.Join(", ", events));
+            Assert.AreEqual("dirsync:" + runsDir, events[0],
+                "the runId entry inside Runs/ publishes first");
+            Assert.AreEqual("dirsync:" + _root, events[1],
+                "the Runs/ entry inside the root follows");
+            Assert.AreEqual("replace:state.json", events[2]);
+            Assert.AreEqual("replace:changes.json", events[3]);
+            Assert.AreEqual("dirsync:" + runDir, events[4],
+                "the file-entry sync closes the durable create");
+            Assert.AreEqual("replace:index.json", events[5]);
+            Assert.IsTrue(ancestorSyncBeforeFiles,
+                "an ancestor-entry sync must run before the file writes");
+            Assert.IsTrue(filesPresentAtRunDirSync,
+                "the file-entry sync must run after the initial publishes");
+        }
+
+        // A directory-entry sync that fails is fail-closed like every
+        // other write step — OW-STORE-001, never a create that reports
+        // success on an unproven layout.
+        [Test]
+        public void DirectorySyncFailureFailsTheCreate()
+        {
+            var store = Store();
+            var calls = 0;
+            store.DirectorySyncStep = _ =>
+            {
+                calls++;
+                throw new IOException("injected directory-sync failure");
+            };
+            AssertOwStore001(store.CreateRun(Identifiers.NewRunId(), Plan(), Doc()));
+            Assert.AreEqual(1, calls, "the first directory sync fails the create");
+        }
+
+        // The same fail-closed rule at the file-entry step: the
+        // authoritative bytes are already fsync'd when the Run
+        // directory's own sync fails, and the create still reports
+        // OW-STORE-001 — residue stays reviewable, never silently valid.
+        [Test]
+        public void FileEntrySyncFailureAfterTheContentFsyncsFailsTheCreate()
+        {
+            var store = Store();
+            var runId = Identifiers.NewRunId();
+            var runDir = RunDir(runId);
+            store.DirectorySyncStep = directory =>
+            {
+                if (string.Equals(
+                        directory, runDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new IOException("injected file-entry sync failure");
+                }
+                DurableRename.SyncDirectory(directory);
+            };
+            AssertOwStore001(store.CreateRun(runId, Plan(), Doc()));
+            Assert.IsTrue(File.Exists(Path.Combine(runDir, "journal.ndjson")),
+                "the written evidence stays for review even when its name publish failed");
+        }
+
+        // A create into a layout whose Runs/ already exists syncs only
+        // the entries the create actually materialized: the runId entry
+        // inside Runs/ and the file entries inside the Run directory —
+        // never a redundant sync of an ancestor that was already durable.
+        [Test]
+        public void DurableCreateSyncsOnlyTheAncestorsItMaterialized()
+        {
+            var store = Store();
+            Assert.IsTrue(
+                store.CreateRun(Identifiers.NewRunId(), Plan(), Doc()).Ok);
+            var events = new List<string>();
+            store.DirectorySyncStep = directory =>
+            {
+                events.Add("dirsync:" + directory);
+                DurableRename.SyncDirectory(directory);
+            };
+
+            var runId = Identifiers.NewRunId();
+            var runDir = RunDir(runId);
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+            Assert.AreEqual(
+                new[] { "dirsync:" + Path.GetDirectoryName(runDir)!, "dirsync:" + runDir },
+                events,
+                "with Runs/ already durable only the new runId entry and the " +
+                "file entries need publishing: " + string.Join(", ", events));
+        }
     }
 }

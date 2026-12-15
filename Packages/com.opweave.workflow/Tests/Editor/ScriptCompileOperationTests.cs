@@ -216,6 +216,35 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(CompileWarningCapture.WaitWindowOpen, Is.False);
         }
 
+        // The 2026-12-09 timeout contract is keyed on the ScriptsCompiled
+        // token's Editor-process proof: a foreign token requires the
+        // Runner's OW-RUN-004 NeedsReview path, while the same process keeps
+        // the ordinary retry/failure table available.
+        [Test]
+        public void TimeoutNeedsReview_ForeignTokenRequired_SameProcessNotRequired()
+        {
+            var op = new CompileScriptsOperation(
+                () => { }, new ScriptsCompiledCondition());
+            var classifier = (ITimeoutNeedsReview)op;
+            static JsonValue Token(string sessionId) => JsonValue.From(new JObject
+            {
+                ["reloadCount"] = 0,
+                ["compileCount"] = 0,
+                ["sawCompiling"] = true,
+                ["errors"] = new JArray(),
+                ["editorSessionId"] = sessionId,
+            });
+
+            Assert.That(
+                classifier.RequiresNeedsReviewOnTimeout(
+                    Context(Token("dead-editor-process"))),
+                Is.True);
+            Assert.That(
+                classifier.RequiresNeedsReviewOnTimeout(
+                    Context(Token(EditorSessionId.GetOrCreate()))),
+                Is.False);
+        }
+
         // Cancel is the §G4 lifecycle's non-terminal close: both capture
         // windows drop so a later step never reads this wait's entries.
         [Test]

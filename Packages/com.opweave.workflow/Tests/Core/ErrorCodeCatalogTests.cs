@@ -96,11 +96,13 @@ namespace OpWeave.Core.Tests
             ("OW-OP-020", Severity.Error, false),
             ("OW-RUN-013", Severity.Error, false),
             ("OW-RUN-014", Severity.Error, false),
+            ("OW-RUN-015", Severity.Error, false),
             ("OW-CFG-001", Severity.Error, false),
             ("OW-CFG-002", Severity.Error, false),
             ("OW-CFG-003", Severity.Warning, false),
             ("OW-CFG-004", Severity.Warning, false),
             ("OW-CFG-005", Severity.Warning, false),
+            ("OW-CFG-006", Severity.Error, false),
         };
 
         [Test]

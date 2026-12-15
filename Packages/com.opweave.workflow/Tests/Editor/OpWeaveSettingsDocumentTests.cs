@@ -318,15 +318,28 @@ namespace OpWeave.UnityAdapter.Tests
 
             var document = OpWeaveSettingsDocument.Load(path);
             Assert.IsTrue(document.DiscoveryModeChoiceRequired);
-            Blocked(document.Save());
+            var blocked = Blocked(document.Save());
+            Assert.That(blocked.Diagnostics.Any(d =>
+                d.Code == ErrorCodes.OW_CFG_006 &&
+                d.JsonPath == "$.extensions.discoveryMode"), Is.True);
             Assert.That(VersionText(path), Is.EqualTo(fixture));
 
             var reloaded = Reload(path);
-            Assert.IsTrue(reloaded.Ok,
-                "The conflict is a save blocker, not a load error (P-2).");
+            Assert.IsFalse(reloaded.Ok,
+                "OD-03: a contradictory hybrid fails closed at load (OW-CFG-006); " +
+                "no settings object is produced.");
+            Assert.That(DiagnosticPaths(reloaded, ErrorCodes.OW_CFG_006),
+                Is.EqualTo(new[] { "$.extensions.discoveryMode" }));
             Assert.That(reloaded.Diagnostics.Any(d => d.Code == ErrorCodes.OW_CFG_004), Is.True);
-            Assert.That(reloaded.Value!.DiscoveryMode, Is.EqualTo(DiscoveryMode.Auto),
-                "The merged loader lets the valid trust win while the file stays v1.");
+
+            // The human's explicit choice resolves the conflict and writes v2.
+            document.SetDiscoveryMode(DiscoveryMode.Whitelist);
+            var saved = Saved(document.Save());
+            Assert.IsTrue(saved.Ok);
+            var root = SavedRoot(path);
+            Assert.IsNull(root["customOperationTrust"]);
+            Assert.That(Canon(((JObject)root["extensions"]!)["discoveryMode"]),
+                Is.EqualTo("\"whitelist\""));
         }
 
         // ── T08: every stored OW-CFG-002 stays put while the save is blocked ─
@@ -371,17 +384,24 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.IsTrue(document.SourceWasV1);
             Assert.IsTrue(document.V1WhitelistResolutionRequired);
             Assert.IsFalse(document.CanSave(replaceConfirmed: false));
-            Blocked(document.Save());
+            var blocked = Blocked(document.Save());
+            Assert.That(blocked.Diagnostics.Any(d =>
+                d.Code == ErrorCodes.OW_CFG_006 &&
+                d.JsonPath == "$.extensions.whitelist"), Is.True);
             Assert.That(VersionText(path), Is.EqualTo(ReviewWithNotedEntryFixture));
 
             var reloaded = Reload(path);
-            Assert.IsTrue(reloaded.Ok,
-                "A valid stored entry produces no OW-CFG-002 (finding 4).");
+            Assert.IsFalse(reloaded.Ok,
+                "OD-03: explicit whitelist entries contradict the \"review\" " +
+                "migration's empty whitelist — the load fails closed (OW-CFG-006); " +
+                "no settings object is produced.");
+            Assert.That(DiagnosticPaths(reloaded, ErrorCodes.OW_CFG_002), Is.Empty,
+                "A valid stored entry still produces no OW-CFG-002 (finding 4).");
+            Assert.That(DiagnosticPaths(reloaded, ErrorCodes.OW_CFG_006),
+                Is.EqualTo(new[] { "$.extensions.whitelist" }));
             Assert.That(DiagnosticPaths(reloaded, ErrorCodes.OW_CFG_003),
                 Is.EqualTo(new[] { "$.extensions.whitelist.operations[0].note" }));
             Assert.That(reloaded.Diagnostics.Any(d => d.Code == ErrorCodes.OW_CFG_004), Is.True);
-            Assert.That(reloaded.Value!.WhitelistedOperations, Is.Empty,
-                "Review migration keeps the effective whitelist empty until resolved.");
         }
 
         [Test]
@@ -2422,6 +2442,233 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(attempts, Is.EqualTo(1));
             Assert.That(VersionText(path), Is.EqualTo("{\"version\":2}"));
             Assert.IsEmpty(Directory.GetFiles(_dir, "*.tmp"));
+        }
+
+        // ── T-W2.1-11: durable settings publish ordering and interruption ───
+        // The settings publish runs the same ordered sequence the T-W1.7-10
+        // correction gave lock.json and T-W5.3-19 gave the document lanes:
+        // write temp → file fsync → atomic replace/move → directory-entry
+        // sync. SaveTempFlushStep records then performs the fsync,
+        // SaveWriteStepProbe marks the publish boundary and
+        // SaveDirectorySyncStep records then performs the containing-directory
+        // sync — the asserted order is the production sequence, not a
+        // simulation.
+
+        [Test]
+        public void PublishOrderingIsTempFsyncPublishDirectorySync()
+        {
+            var path = WriteFixture("{\"version\":2}");
+            var document = OpWeaveSettingsDocument.Load(path);
+            document.SetInteger(SettingsIntegerKey.TickBudgetMs, 16);
+            var events = new List<string>();
+            document.SaveTempFlushStep = stream =>
+            {
+                events.Add("fsync");
+                stream.Flush(flushToDisk: true);
+            };
+            document.SaveWriteStepProbe = (temp, target, targetExists) =>
+            {
+                Assert.IsTrue(targetExists);
+                Assert.IsTrue(File.Exists(temp),
+                    "the fsync'd replacement exists at the publish boundary");
+                events.Add("publish");
+                return null;
+            };
+            document.SaveDirectorySyncStep = dir =>
+            {
+                events.Add("dirsync:" + Path.GetFullPath(dir));
+                OpWeave.Core.Persistence.DurableRename.SyncDirectory(dir);
+            };
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.Saved));
+            Assert.That(events, Is.EqualTo(new[]
+            {
+                "fsync",
+                "publish",
+                "dirsync:" + Path.GetFullPath(_dir),
+            }), "the publish runs write → fsync → replace → directory sync");
+        }
+
+        [Test]
+        public void PublishOrderingCreateSyncsNewAncestorsThenFileDirectory()
+        {
+            var path = Path.Combine(
+                _dir, "newdir", "nested", "OpWeaveSettings.json");
+            var document = OpWeaveSettingsDocument.Load(path);
+            var events = new List<string>();
+            document.SaveTempFlushStep = stream =>
+            {
+                events.Add("fsync");
+                stream.Flush(flushToDisk: true);
+            };
+            document.SaveWriteStepProbe = (temp, target, targetExists) =>
+            {
+                Assert.IsFalse(targetExists);
+                events.Add("publish");
+                return null;
+            };
+            document.SaveDirectorySyncStep = dir =>
+            {
+                events.Add("dirsync:" + Path.GetFullPath(dir));
+                OpWeave.Core.Persistence.DurableRename.SyncDirectory(dir);
+            };
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.Saved));
+            var newdir = Path.GetFullPath(Path.Combine(_dir, "newdir"));
+            var nested = Path.GetFullPath(Path.Combine(newdir, "nested"));
+            Assert.That(events, Is.EqualTo(new[]
+            {
+                "dirsync:" + newdir,
+                "dirsync:" + Path.GetFullPath(_dir),
+                "fsync",
+                "publish",
+                "dirsync:" + nested,
+            }), "every materialized ancestor's entry is synced inside its " +
+                "parent before the file's own entry is proven durable");
+        }
+
+        [Test]
+        public void TransientFsyncFailureRetriesAndSaves()
+        {
+            var path = WriteFixture("{\"version\":2}");
+            var document = OpWeaveSettingsDocument.Load(path);
+            var delays = new List<int>();
+            FakeRetryClock(document, delays);
+            var fsyncs = 0;
+            document.SaveTempFlushStep = stream =>
+            {
+                fsyncs++;
+                if (fsyncs == 1)
+                {
+                    throw new IOException(
+                        "simulated hold at fsync", unchecked((int)0x80070020));
+                }
+                stream.Flush(flushToDisk: true);
+            };
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.Saved),
+                "a transient hold at the flush is retried in the same budget");
+            Assert.That(fsyncs, Is.EqualTo(2),
+                "the retried attempt rewrites and re-fsyncs the replacement");
+            Assert.That(delays, Is.EqualTo(new[] { 50 }));
+        }
+
+        [Test]
+        public void TempFsyncFailureIsWriteFailedAndLeavesNoArtifacts()
+        {
+            var path = WriteFixture("{\"version\":2}");
+            var document = OpWeaveSettingsDocument.Load(path);
+            document.SetInteger(SettingsIntegerKey.TickBudgetMs, 16);
+            document.SaveTempFlushStep = stream =>
+                throw new IOException(
+                    "simulated fsync failure", unchecked((int)0x80070070));
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.WriteFailed),
+                "a flush that cannot reach disk fails closed, never durable-claims");
+            Assert.That(VersionText(path), Is.EqualTo("{\"version\":2}"),
+                "the destination bytes are untouched");
+            Assert.IsEmpty(Directory.GetFiles(_dir, "*.tmp"),
+                "the torn replacement is removed");
+        }
+
+        [Test]
+        public void DirectorySyncFailureAfterPublishIsWriteFailedAndBytesStand()
+        {
+            var path = WriteFixture("{\"version\":2}");
+            var document = OpWeaveSettingsDocument.Load(path);
+            document.SetInteger(SettingsIntegerKey.TickBudgetMs, 16);
+            var syncs = 0;
+            document.SaveDirectorySyncStep = dir =>
+            {
+                syncs++;
+                throw new IOException("simulated directory-sync failure");
+            };
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.WriteFailed),
+                "an unproven directory entry is never reported as durable");
+            Assert.That(syncs, Is.EqualTo(1),
+                "the directory sync is not absorbed by the write-step retry");
+            var reloaded = Reload(path);
+            Assert.IsTrue(reloaded.Ok, "the landed publish is complete, never torn");
+            Assert.That(reloaded.Value!.TickBudgetMs, Is.EqualTo(16),
+                "recovery sees the completed new settings, not a mixture");
+
+            // The document reflects the landed file: a re-save is a clean
+            // re-run of the same durable publish, never a ChangedExternally
+            // refusal of its own write.
+            document.SaveDirectorySyncStep = null;
+            var retry = document.Save();
+            Assert.That(retry.Status, Is.EqualTo(SettingsSaveStatus.Saved));
+        }
+
+        [Test]
+        public void InterruptedPublishLeavesPreviousSettingsLoading()
+        {
+            var path = WriteFixture("{\"version\":2,\"tickBudgetMs\":9}");
+            var document = OpWeaveSettingsDocument.Load(path);
+            document.SetInteger(SettingsIntegerKey.TickBudgetMs, 16);
+            document.SaveWriteStepProbe = (temp, target, targetExists) =>
+                new IOException(
+                    "injected interruption", unchecked((int)0x80070070));
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.WriteFailed));
+            var reloaded = Reload(path);
+            Assert.IsTrue(reloaded.Ok,
+                "the pre-publish interruption leaves valid settings behind");
+            Assert.That(reloaded.Value!.TickBudgetMs, Is.EqualTo(9),
+                "recovery sees the previous valid settings, not a mixture");
+        }
+
+        [Test]
+        public void OrphanedTornTempIsNeverMistakenForSettings()
+        {
+            // A crash mid-write leaves the destination intact and a torn
+            // replacement beside it: the loader reads only the settings name,
+            // and the next save's rewrite consumes the residue.
+            var path = WriteFixture("{\"version\":2,\"tickBudgetMs\":9}");
+            File.WriteAllText(path + ".tmp", "{\"version\":2,\"tickBud");
+
+            var document = OpWeaveSettingsDocument.Load(path);
+            Assert.IsTrue(document.LoadResult.Ok,
+                "the torn temp never reaches the settings name");
+
+            var outcome = document.Save();
+
+            Assert.That(outcome.Status, Is.EqualTo(SettingsSaveStatus.Saved));
+            Assert.IsEmpty(Directory.GetFiles(_dir, "*.tmp"),
+                "the torn residue was overwritten and consumed by the publish");
+            var reloaded = Reload(path);
+            Assert.IsTrue(reloaded.Ok);
+            Assert.That(reloaded.Value!.TickBudgetMs, Is.EqualTo(9));
+        }
+
+        [Test]
+        public void TornSettingsFileIsRejectedOwCfg001()
+        {
+            // A torn destination — a truncated file the atomic publish can
+            // never produce — is never accepted as valid settings: the strict
+            // load fails closed on OW-CFG-001 (SPEC §H4.1 loading table,
+            // §0.6 SG-18).
+            var path = WriteFixture("{\"version\":2,\"tickBud");
+
+            var result = Reload(path);
+
+            Assert.IsFalse(result.Ok, "a torn artifact fails closed");
+            Assert.That(
+                DiagnosticPaths(result, ErrorCodes.OW_CFG_001), Is.Not.Empty,
+                "the torn artifact is OW-CFG-001, never valid settings");
         }
     }
 }

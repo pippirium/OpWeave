@@ -259,6 +259,15 @@ namespace OpWeave.Operations
 
             if (!fileExists && !dirExists && !metaExists && guid.Length == 0)
             {
+                // A snapshot cannot claim a pre-existing artifact that is
+                // now gone: that state proves no verdict (§F5's
+                // inconsistent-evidence rule — the same guard
+                // unity.script.create and the prefab.create_* rows carry).
+                if (pathExisted)
+                {
+                    return Unknown(
+                        "The snapshot recorded an existing artifact at the path, which is now gone.");
+                }
                 // Nothing occupies the target: the step provably did not
                 // apply — but only while the rest of the loaded set is
                 // still the snapshot's (§F5 NotApplied condition); a changed

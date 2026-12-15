@@ -101,6 +101,7 @@ namespace OpWeave.Core.Runtime
         private readonly IEditorState _editorState;
         private readonly ITypeRegistry _types;
         private readonly IOperationSource _operations;
+        private readonly Func<Result<PlanEnvironment>> _captureEnvironment;
         private readonly Func<PlanStep, Result<IOperation>> _resolveOperation;
         private readonly IRequirementEvaluator _requirements;
         private readonly Func<string, IDisposable> _openUndoScope;
@@ -128,6 +129,7 @@ namespace OpWeave.Core.Runtime
             IRequirementEvaluator requirements,
             Func<string, IDisposable> openUndoScope,
             Func<bool> opWeaveInitiatedBusy,
+            Func<Result<PlanEnvironment>> captureEnvironment,
             int tickBudgetMs = DefaultTickBudgetMs,
             Func<IMonotonicTimer>? monotonicTimerFactory = null,
             Func<string, RunResource, Result<Unit>>? releaseResource = null,
@@ -145,6 +147,8 @@ namespace OpWeave.Core.Runtime
                 openUndoScope ?? throw new ArgumentNullException(nameof(openUndoScope));
             _opWeaveInitiatedBusy =
                 opWeaveInitiatedBusy ?? throw new ArgumentNullException(nameof(opWeaveInitiatedBusy));
+            _captureEnvironment =
+                captureEnvironment ?? throw new ArgumentNullException(nameof(captureEnvironment));
             if (tickBudgetMs <= 0)
             {
                 throw new ArgumentOutOfRangeException(
@@ -163,6 +167,12 @@ namespace OpWeave.Core.Runtime
             // through this loop's own cleanup, bound here so the path is
             // shared, never duplicated.
             _coordinator.BindRunEndResourceCleanup(ReleaseRunResourcesAtEnd);
+            // Recovered inactive Runs never rebuild a RunExecution: their
+            // strict environment comparison is therefore verified by the
+            // coordinator's start gate through this loop-owned capture seam
+            // before run_started or any step-driving record (SPEC §F4 as
+            // amended 2026-12-07).
+            _coordinator.BindRecoveryEnvironmentVerifier(RecoveryEnvironmentError);
         }
 
         private static StepContext CreateJsonContext(StepContextRequest request) =>
@@ -385,9 +395,16 @@ namespace OpWeave.Core.Runtime
             // SPEC §E1/§E0: a journaled review_resolved{retry_step} moved the
             // Run back to Running — the finished projection is re-armed so
             // the reviewed step re-enters E4 step 1 as a fresh attempt.
-            if (exec.Finished && _coordinator.HasPendingReviewRetry(exec.RunId))
+            if (_coordinator.HasPendingReviewRetry(exec.RunId))
             {
-                ResumeReviewedStep(exec);
+                // A strict-recovery pre-start review has no finished
+                // in-memory projection: the pending journal decision itself
+                // is the re-arm signal, whether the execution object was
+                // rebuilt or is only constructed by this Tick.
+                if (!ResumeReviewedStep(exec, diagnostics))
+                {
+                    return Result<Unit>.Success(Unit.Value, diagnostics);
+                }
             }
 
             var tickTimer = _monotonicTimerFactory();
@@ -914,13 +931,39 @@ namespace OpWeave.Core.Runtime
                         }
                         : op.Diagnostics);
             }
+            var timeoutError = ErrorCodes.Create(
+                ErrorCodes.OW_RUN_004,
+                "The step timed out while waiting.",
+                nodeId: step.NodeId,
+                retryable: true);
+            var requiresReview = false;
+            if (op.Ok && op.Value is ITimeoutNeedsReview timeoutNeedsReview &&
+                ctx is not null)
+            {
+                if (InvokeOperationMember(
+                        exec, rt,
+                        () => requiresReview =
+                            timeoutNeedsReview.RequiresNeedsReviewOnTimeout(ctx),
+                        diagnostics, out var classificationThrew))
+                {
+                    return;
+                }
+                if (classificationThrew is not null)
+                {
+                    FailAttempt(
+                        exec, step, rt, ctx, op.Value,
+                        OperationThrew(classificationThrew), diagnostics);
+                    return;
+                }
+            }
+            if (requiresReview)
+            {
+                StepToNeedsReview(exec, step, rt, timeoutError, diagnostics);
+                return;
+            }
             FailAttempt(
                 exec, step, rt, ctx, op.Ok ? op.Value : null,
-                ErrorCodes.Create(
-                    ErrorCodes.OW_RUN_004,
-                    "The step timed out while waiting.",
-                    nodeId: step.NodeId,
-                    retryable: true),
+                timeoutError,
                 diagnostics);
         }
 
@@ -1079,11 +1122,13 @@ namespace OpWeave.Core.Runtime
         // moved the Run back to Running (the coordinator's mark reaches here
         // through the loop's Tick); the reviewed step is re-armed exactly
         // like a §E7 scheduled retry — back through E4 step 1 as a fresh
-        // attempt, attempt + 1, every per-attempt field cleared — so the
-        // new step_started{attempt + 1} is the durable record of the
-        // human-decided re-execution. The §E0 pair is asserted through the
-        // same transition table every other step move uses.
-        private void ResumeReviewedStep(RunExecution exec)
+        // attempt, every per-attempt field cleared — so the new step_started
+        // is the durable record of the human-decided re-execution. A review
+        // of an executed attempt retries at attempt + 1; the strict
+        // pre-start environment review had no executed attempt, so its first
+        // human-authorized start is attempt 1. The §E0 pair is asserted
+        // through the same transition table every other step move uses.
+        private bool ResumeReviewedStep(RunExecution exec, List<Diagnostic> diagnostics)
         {
             if (exec.Current < 0 || exec.Current >= exec.Plan.Steps.Count)
             {
@@ -1091,12 +1136,34 @@ namespace OpWeave.Core.Runtime
                 // NeedsReview resolution — the mark is left set so the
                 // inconsistency stays diagnosable instead of silently
                 // spinning.
-                return;
+                return false;
+            }
+            var owesFirstStart = !_coordinator.HasRunStarted(exec.RunId);
+            if (owesFirstStart)
+            {
+                // The strict-recovery environment review can be raised
+                // before the first start. The human retry_step decision is
+                // the authority that now starts the Run, so the owed
+                // run_started record is written here — after that journaled
+                // decision and before the retried step — never during the
+                // automatic recovery pass. The preceding review_resolved
+                // record carries the cause; the reason member keeps the
+                // existing start-record vocabulary.
+                var started = _coordinator.AppendRecord(
+                    exec.RunId, JournalRecordType.RunStarted, null, null,
+                    JsonValue.From(new JObject { ["reason"] = "start_conditions_met" }));
+                if (!started.Ok)
+                {
+                    FailRun(exec, started.Diagnostics, diagnostics, recordSkips: false);
+                    return false;
+                }
             }
             _coordinator.ClearReviewRetry(exec.RunId);
             var rt = exec.Step(exec.Plan.Steps[exec.Current]);
             rt.State = StateRules.RequireTransition(StepState.NeedsReview, StepState.Running);
-            rt.Attempt++;
+            // A pre-start review had no executed attempt, so the human retry
+            // is attempt 1; a review of a real attempt retries at attempt + 1.
+            rt.Attempt = owesFirstStart ? 1 : rt.Attempt + 1;
             rt.Changes.BeginAttempt(rt.Attempt);
             rt.Inputs = null;
             rt.Outputs.Clear();
@@ -1109,6 +1176,7 @@ namespace OpWeave.Core.Runtime
             rt.NextPollAt = default;
             rt.LastReportedWaitingFor = null;
             exec.Finished = false;
+            return true;
         }
 
         // SPEC §E6 item 2: a Running Run's pending cancel — a Waiting step is
@@ -1356,28 +1424,47 @@ namespace OpWeave.Core.Runtime
                 return;
             }
             var steps = exec.Plan.Steps;
+            // SPEC §E0 NeedsReview -> Cancelled: a cancelled end owes the
+            // reviewed step its step_cancelled record — the same
+            // consequence the live FinishReviewAbortedRun journals — so a
+            // recovered or late-cancelled finish never leaves a step
+            // non-terminal under a terminal Run. The record's reason is
+            // the journaled cancel request's masked reason when one is
+            // pending, "aborted" for a decided review abort — the live
+            // path's reason.
+            var needsReviewCancelReason = "aborted";
+            if (terminal == RunState.Cancelled &&
+                _coordinator.CancelReasonOf(exec.RunId) is { } cancelReason)
+            {
+                needsReviewCancelReason = CredentialMask.MaskText(cancelReason);
+            }
             for (var i = 0; recordSkips && i < steps.Count; i++)
             {
                 var rt = exec.Step(steps[i]);
-                if (rt.State != StepState.Pending)
+                var cancelReviewed =
+                    terminal == RunState.Cancelled && rt.State == StepState.NeedsReview;
+                if (!cancelReviewed && rt.State != StepState.Pending)
                 {
                     continue;
                 }
-                var skipped = Append(exec, JournalRecordType.StepSkipped, i, null,
-                    new JObject { ["reason"] = "unreached" });
-                if (!skipped.Ok)
+                var appended = cancelReviewed
+                    ? Append(exec, JournalRecordType.StepCancelled, i, rt.Attempt,
+                        new JObject { ["reason"] = needsReviewCancelReason })
+                    : Append(exec, JournalRecordType.StepSkipped, i, null,
+                        new JObject { ["reason"] = "unreached" });
+                if (!appended.Ok)
                 {
-                    // SPEC §F1: the required StepSkipped never reached the
-                    // store — the step stays Pending exactly like the journal
-                    // shows, normal processing stops (no further step
-                    // records) and the Run can only end Failed with the
-                    // store diagnostic, never the interrupted outcome.
-                    diagnostics.AddRange(skipped.Diagnostics);
+                    // SPEC §F1: the required step record never reached the
+                    // store — the step keeps the state the journal shows,
+                    // normal processing stops (no further step records)
+                    // and the Run can only end Failed with the store
+                    // diagnostic, never the interrupted outcome.
+                    diagnostics.AddRange(appended.Diagnostics);
                     terminal = RunState.Failed;
-                    error = skipped.Diagnostics.Count == 0 ? error : skipped.Diagnostics[0];
+                    error = appended.Diagnostics.Count == 0 ? error : appended.Diagnostics[0];
                     break;
                 }
-                rt.State = StepState.Skipped;
+                rt.State = cancelReviewed ? StepState.Cancelled : StepState.Skipped;
             }
 
             // SPEC §E6 item 4: whatever Run resources are still open is
@@ -1963,9 +2050,12 @@ namespace OpWeave.Core.Runtime
             diagnostics.AddRange(adopted.Diagnostics);
             var handle = adopted.Value!;
 
-            // Nothing to drive: an undecodable Plan (NeedsReview by
+            // Nothing to drive here: an undecodable Plan (NeedsReview by
             // construction), an already journaled end, or a Run that was
             // never started — its own gates (start, approval, review) apply.
+            // For the last two inactive shapes the coordinator's start gate
+            // performs the strict environment comparison before run_started
+            // or any step-driving record.
             if (snapshot.Plan is null || snapshot.Ended ||
                 snapshot.State == RunState.Queued ||
                 snapshot.State == RunState.AwaitingApproval)
@@ -1997,23 +2087,50 @@ namespace OpWeave.Core.Runtime
                     diagnostics);
             }
 
-            switch (snapshot.State)
+            if (snapshot.State == RunState.NeedsReview)
             {
-                case RunState.NeedsReview:
-                    // Adopted for the human decision path only (SPEC §E1);
-                    // a journaled review_resolved never arrives here.
-                    exec.Finished = true;
-                    return Result<RunHandle>.Success(handle, diagnostics);
-                case RunState.Cancelled:
-                    // A decided-but-unrecorded end: the journaled decision
-                    // completes — skips, the §E6 item 4 release, then the
-                    // single run_finished record (never a run_resumed).
-                    FinishRun(
-                        exec, RunState.Cancelled, diagnostics,
-                        ErrorCodes.Create(
-                            ErrorCodes.OW_RUN_005, "The Run was cancelled."),
-                        recoveryFinish: true);
-                    return Result<RunHandle>.Success(handle, diagnostics);
+                // Adopted for the human decision path only (SPEC §E1);
+                // a journaled review_resolved never arrives here.
+                exec.Finished = true;
+                return Result<RunHandle>.Success(handle, diagnostics);
+            }
+
+            // SPEC §F4 item 2 (2026-12-07): before any finish, resume record
+            // or step is driven, the persisted SG-11 environment identifiers
+            // must prove byte-equal to the current normalized capture. A
+            // journaled review_resolved{retry_step} is the human authority
+            // the amendment preserves: when that decision is already durable
+            // the recovery pass re-arms it instead of re-litigating the
+            // environment mismatch the human chose to retry past.
+            if (!RunCoordinator.ReviewRetryPending(snapshot) &&
+                !VerifyRecoveryEnvironment(exec, snapshot, diagnostics))
+            {
+                return Result<RunHandle>.Success(
+                    new RunHandle(runId, _coordinator.StateOf(runId) ?? RunState.NeedsReview),
+                    diagnostics);
+            }
+
+            if (snapshot.State == RunState.Cancelled)
+            {
+                // A decided-but-unrecorded end: the journaled decision
+                // completes — skips, the §E6 item 4 release, then the
+                // single run_finished record (never a run_resumed).
+                // The deciding record's own diagnostic rides on the
+                // summary: a review_resolved{abort} can only decide a
+                // Run that started, so its cancelled fold always
+                // carries a non-Skipped step (NeedsReview before the
+                // finish's step_cancelled reaches disk, Cancelled
+                // after), while an approval_rejected — journaled only
+                // before run_started — leaves skips at most: the
+                // all-Skipped cancelled fold carries the live path's
+                // OW-PERM-003.
+                FinishRun(
+                    exec, RunState.Cancelled, diagnostics,
+                    DecidedCancelledError(snapshot),
+                    recoveryFinish: true);
+                return Result<RunHandle>.Success(
+                    new RunHandle(runId, _coordinator.StateOf(runId) ?? handle.State),
+                    diagnostics);
             }
 
             // SPEC §F4 item 3 (R4): every remaining step's recorded
@@ -2110,7 +2227,13 @@ namespace OpWeave.Core.Runtime
             // validation ends through the normal Running -> Failed
             // finish with its step_skipped records, never a Suspended
             // -> Failed pair outside the table.
-            if (!JournalRunResumed(exec, diagnostics))
+            // A strict-recovery pre-start review retried by a human reaches
+            // this branch as Running without any run_started in its journal.
+            // Nothing has started yet, so no run_resumed may be written: the
+            // re-arm path writes the owed first run_started immediately
+            // before the retried step. A review of a Run that had started
+            // still follows the normal resumption record above.
+            if (snapshot.RunStarted && !JournalRunResumed(exec, diagnostics))
             {
                 return Result<RunHandle>.Failure(diagnostics);
             }
@@ -2182,6 +2305,91 @@ namespace OpWeave.Core.Runtime
                 }
             }
             return false;
+        }
+
+        // SPEC §F4 item 2's environment comparison in its Plan-only form.
+        // Null means the persisted identifiers match the normalized current
+        // capture; a capture failure or byte-level mismatch is OW-RUN-015
+        // while malformed persisted environment data stays OW-STORE-002. The
+        // coordinator uses the same comparison at the recovered-inactive start
+        // gate, so live operations and recovery driving share exactly one
+        // implementation.
+        private Diagnostic? RecoveryEnvironmentError(CompiledPlan plan)
+        {
+            Result<PlanEnvironment> captured = default;
+            var captureThrew = false;
+            try
+            {
+                captured = _captureEnvironment();
+            }
+            catch (Exception)
+            {
+                captureThrew = true;
+            }
+
+            if (captureThrew || !captured.Ok || captured.Value is null)
+            {
+                return ErrorCodes.Create(
+                    ErrorCodes.OW_RUN_015,
+                    "The current environment identifiers cannot be captured for recovery.");
+            }
+
+            var comparison = PlanEnvironmentComparer.Compare(
+                plan.PlanHashInput, captured.Value);
+            return comparison switch
+            {
+                PlanEnvironmentComparison.Match => null,
+                PlanEnvironmentComparison.PersistedInvalid => ErrorCodes.Create(
+                    ErrorCodes.OW_STORE_002,
+                    "The persisted Plan environment identifiers are missing or invalid."),
+                _ => ErrorCodes.Create(
+                    ErrorCodes.OW_RUN_015,
+                    "The Plan environment identifiers do not match the current environment."),
+            };
+        }
+
+        // SPEC §F4 item 2's environment gate. A capture failure and a
+        // byte-level mismatch are OW-RUN-015; malformed persisted environment
+        // data stays OW-STORE-002. The NeedsReview record is attached to the
+        // step the rebuilt journal was about to drive (or the journaled step
+        // when only an interrupted finish remains); run_resumed is never
+        // written and no Operation member is called on this path.
+        private bool VerifyRecoveryEnvironment(
+            RunExecution exec, RunSnapshot snapshot, List<Diagnostic> diagnostics)
+        {
+            var error = RecoveryEnvironmentError(snapshot.Plan!);
+            if (error is null)
+            {
+                return true;
+            }
+
+            var step = EnvironmentReviewStep(exec, snapshot);
+            if (step is null)
+            {
+                // A Plan with no step position cannot carry the only
+                // NeedsReview journal record v1 defines. Fail closed without
+                // driving anything rather than inventing a second record shape.
+                diagnostics.Add(error);
+                exec.Finished = true;
+                return false;
+            }
+            StepToNeedsReview(exec, step, exec.Step(step), error, diagnostics);
+            return false;
+        }
+
+        private static PlanStep? EnvironmentReviewStep(RunExecution exec, RunSnapshot snapshot)
+        {
+            var plan = snapshot.Plan!;
+            if (exec.Current >= 0 && exec.Current < plan.Steps.Count)
+            {
+                return plan.Steps[exec.Current];
+            }
+            if (snapshot.LastStepIndex is { } last &&
+                last >= 0 && last < plan.Steps.Count)
+            {
+                return plan.Steps[last];
+            }
+            return plan.Steps.Count == 0 ? null : plan.Steps[0];
         }
 
         // SPEC §E3 item 4 for the resume driver: the same gate the Tick's
@@ -2424,6 +2632,31 @@ namespace OpWeave.Core.Runtime
             }
             FinishRun(exec, RunState.Failed, diagnostics, error, recoveryFinish: true);
         }
+
+        // The terminal summary of a decided-but-unrecorded cancelled end:
+        // the live path's diagnostic for the same journal. The fold states
+        // Cancelled and !Ended only behind a journaled approval_rejected or
+        // review_resolved{abort} decision, and the two are told apart by the
+        // durable fact of where each may be written: an approval_rejected is
+        // journaled only while the Run still waits AwaitingApproval — before
+        // run_started — so the only step records its finish can leave are the
+        // step_skipped ones; a review_resolved{abort} requires a started Run
+        // (it applies to a step the journal left NeedsReview, a record the
+        // live path writes only after start), so its cancelled fold carries
+        // that step NeedsReview before the finish's step_cancelled reaches
+        // disk and Cancelled once it did — never all-Skipped. A non-Skipped
+        // step in a cancelled fold is therefore the started-Run decision
+        // (OW-RUN-005); an all-Skipped (or step-less) cancelled fold is the
+        // approval rejection, which the live path ends with OW-PERM-003.
+        // RunCoordinator.CancelledRunStarted is the shared predicate — the
+        // §F4 startup classification and the adoption's lock hand-over use
+        // the same discriminator.
+        private static Diagnostic DecidedCancelledError(RunSnapshot snapshot) =>
+            RunCoordinator.CancelledRunStarted(snapshot)
+                ? ErrorCodes.Create(
+                    ErrorCodes.OW_RUN_005, "The Run was cancelled.")
+                : ErrorCodes.Create(
+                    ErrorCodes.OW_PERM_003, "The required approval was rejected.");
 
         // The terminal StepFailed's recorded diagnostic, when the journal
         // carried a published code — audit data for the run_finished

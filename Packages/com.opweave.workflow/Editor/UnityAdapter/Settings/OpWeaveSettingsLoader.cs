@@ -17,10 +17,22 @@ namespace OpWeave.UnityAdapter
     /// <para>
     /// The returned <see cref="Result{T}"/> is the settings-error channel consumed by the
     /// Registry builder and the Runner host: a failed result carries the OW-CFG-001 /
-    /// OW-CFG-002 diagnostics and means "register standard Operations only, accept no new
-    /// Runs" (SPEC §H4.1); a successful result may still carry OW-CFG-003/OW-CFG-004/
-    /// OW-CFG-005 warnings. There is no write path — v1 files are migrated in memory only and the
-    /// file on disk is never touched.
+    /// OW-CFG-002 / OW-CFG-006 diagnostics and means "register standard Operations only,
+    /// accept no new Runs" (SPEC §H4.1); a successful result may still carry
+    /// OW-CFG-003/OW-CFG-004/OW-CFG-005 warnings. There is no write path — v1 files are
+    /// migrated in memory only and the file on disk is never touched.
+    /// </para>
+    /// <para>
+    /// The hybrid-file contradiction rule of SPEC §H4.1 (owner decision OD-03) is
+    /// implemented here: a v1 file holding a valid <c>customOperationTrust</c> key and
+    /// an explicit <c>extensions</c> object fails closed as OW-CFG-006 when the explicit
+    /// values contradict the trust migration — a differing explicit
+    /// <c>discoveryMode</c>, explicit whitelist entries under a <c>"review"</c>
+    /// migration, or any explicit <c>integrityLevel</c> — instead of silently choosing
+    /// a more permissive reading. An invalid <c>customOperationTrust</c> value is
+    /// reported by the pre-existing OW-CFG-002 path and never reaches the conflict
+    /// evaluation; an invalid explicit extensions value likewise reports OW-CFG-002
+    /// alone (the invalid-value precedence both rules share).
     /// </para>
     /// <para>
     /// Documented local readings where SPEC §H4.1 leaves detail open (all fail closed and
@@ -28,7 +40,7 @@ namespace OpWeave.UnityAdapter
     /// null, non-integer or less than 1, and I/O failures all count as "cannot read the
     /// settings file" → OW-CFG-001; in a v1 document every other key keeps its v2 meaning
     /// (including <c>extensions</c>) while <c>customOperationTrust</c> additionally
-    /// overrides <c>discoveryMode</c> per the migration rules; in a v2 document
+    /// migrates to <c>discoveryMode</c> per the migration rules; in a v2 document
     /// <c>customOperationTrust</c> is an unknown key (OW-CFG-003, preserved); a human
     /// <c>policy.human["code.write"]</c> of <c>"allow"</c> is an invalid value —
     /// SPEC §H4 limits the code.write settings range to ask/deny and the §H4.1
@@ -178,6 +190,7 @@ namespace OpWeave.UnityAdapter
                 var debugLogging = false;
                 long tickBudgetMs = 50, retainRuns = 50, retainMegabytes = 200, approvalTimeoutMinutes = 1440;
                 string? customOperationTrust = null;
+                JObject? explicitExtensions = null;
                 var whitelistForcedEmpty = false;
 
                 foreach (var member in _root.Properties())
@@ -209,6 +222,7 @@ namespace OpWeave.UnityAdapter
                             destructiveRequiresAsk = ReadBoolean(member.Value, path, destructiveRequiresAsk);
                             break;
                         case "extensions":
+                            explicitExtensions = member.Value as JObject;
                             ReadExtensions(
                                 member.Value, path,
                                 mode => discoveryMode = mode,
@@ -282,6 +296,17 @@ namespace OpWeave.UnityAdapter
                         ErrorCodes.OW_CFG_004,
                         "Settings file was read as v1 and migrated to v2 in memory; the file was not modified.",
                         hint: hint));
+
+                    // SPEC §H4.1 hybrid contradiction (owner decision OD-03): a
+                    // valid customOperationTrust with an explicit extensions
+                    // object fails closed when the explicit values contradict
+                    // the migration — an invalid trust already reported
+                    // OW-CFG-002 above and never reaches this evaluation.
+                    if (customOperationTrust is "auto" or "review" &&
+                        explicitExtensions is not null)
+                    {
+                        ReportHybridConflicts(customOperationTrust, explicitExtensions);
+                    }
                 }
 
                 if (whitelistForcedEmpty)
@@ -726,6 +751,80 @@ namespace OpWeave.UnityAdapter
                 _hasError = true;
                 _diagnostics.Add(ErrorCodes.Create(
                     ErrorCodes.OW_CFG_002, MissingWhitelistKeyMessage, jsonPath: jsonPath));
+            }
+
+            // SPEC §H4.1 contradictions (a)–(c): each contradiction is its own
+            // OW-CFG-006 on the explicit v2 member's JsonPath. Only valid
+            // explicit values are compared — an invalid one already reported
+            // OW-CFG-002 while it was read.
+            private void ReportHybridConflicts(string trust, JObject extensions)
+            {
+                var migratedModeText = trust == "auto" ? "auto" : "whitelist";
+
+                // (a) an explicit discoveryMode that differs from the trust's
+                // migration result (a matching one migrates as before).
+                var discoveryToken = extensions["discoveryMode"];
+                if (discoveryToken is not null &&
+                    discoveryToken.Type == JTokenType.String &&
+                    discoveryToken.Value<string>() is string explicitMode &&
+                    (explicitMode == "auto" || explicitMode == "whitelist") &&
+                    explicitMode != migratedModeText)
+                {
+                    HybridConflict(
+                        "$.extensions.discoveryMode",
+                        "customOperationTrust \"" + trust + "\" migrates to " +
+                            "extensions.discoveryMode \"" + migratedModeText +
+                            "\" but the file explicitly sets " +
+                            "extensions.discoveryMode \"" + explicitMode + "\".");
+                }
+
+                // (b) a "review" migration empties the whitelist; explicit
+                // entries contradict the empty result.
+                if (trust == "review" &&
+                    extensions["whitelist"] is JObject whitelist)
+                {
+                    var entries = 0;
+                    foreach (var name in new[] { "operations", "typeProviders" })
+                    {
+                        if (whitelist[name] is JArray array)
+                        {
+                            entries += array.Count;
+                        }
+                    }
+                    if (entries > 0)
+                    {
+                        HybridConflict(
+                            "$.extensions.whitelist",
+                            "customOperationTrust \"review\" migrates to an empty " +
+                                "extensions.whitelist but the file declares " +
+                                entries.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                                " explicit whitelist entries.");
+                    }
+                }
+
+                // (c) v1 has no integrityLevel concept; any explicit value is a
+                // contradiction regardless of what it says.
+                var integrityToken = extensions["integrityLevel"];
+                if (integrityToken is not null)
+                {
+                    HybridConflict(
+                        "$.extensions.integrityLevel",
+                        "v1 customOperationTrust \"" + trust + "\" has no " +
+                            "integrityLevel counterpart but the file explicitly sets " +
+                            "extensions.integrityLevel " +
+                            JsonValue.From(integrityToken).CanonicalText + ".");
+                }
+            }
+
+            private void HybridConflict(string jsonPath, string message)
+            {
+                _hasError = true;
+                _diagnostics.Add(ErrorCodes.Create(
+                    ErrorCodes.OW_CFG_006,
+                    message,
+                    jsonPath: jsonPath,
+                    hint: "Remove the retired v1 customOperationTrust key so the " +
+                        "explicit extensions value governs."));
             }
 
             private void Preserve(string jsonPath, JToken value)

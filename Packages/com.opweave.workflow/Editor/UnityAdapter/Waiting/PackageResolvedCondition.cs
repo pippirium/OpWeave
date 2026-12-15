@@ -213,10 +213,19 @@ namespace OpWeave.UnityAdapter
                 _releaseRequest(slot);
                 if (snapshot.Status == StatusCode.Failure)
                 {
+                    BusyAttribution.EndForBoundStep();
                     return WaitStatus.Failed(RequestFailed(snapshot.ErrorMessage));
                 }
                 if (snapshot.Status == StatusCode.Success)
                 {
+                    // The §G4 causal precondition: the request reported
+                    // Success — the window's compile may now be attributed,
+                    // and the resolved name pins the package's own folder.
+                    // The window stays open for the induced compile; it is
+                    // NOT closed here (Unity flips IsCompleted before the
+                    // payload's compile and domain reload).
+                    BusyAttribution.OnRequestSucceeded(
+                        snapshot.ResolvedName ?? state.Name);
                     return WaitStatus.Done();
                 }
                 // IsCompleted with a still-InProgress status: the request
@@ -238,7 +247,14 @@ namespace OpWeave.UnityAdapter
             var satisfied = state.ExpectPresent
                 ? TargetPresent(state, registered)
                 : !NameRegistered(state.Name!, registered);
-            return satisfied ? WaitStatus.Done() : WaitStatus.Pending(token);
+            if (satisfied)
+            {
+                // The post-reload judgement is the wait's terminal path:
+                // the step's §G4 attribution window closes with it.
+                BusyAttribution.EndForBoundStep();
+                return WaitStatus.Done();
+            }
+            return WaitStatus.Pending(token);
         }
 
         /// <summary>
@@ -264,7 +280,21 @@ namespace OpWeave.UnityAdapter
             {
                 throw new ArgumentNullException(nameof(request));
             }
-            return InitialToken(packageId, expectPresent, TrackRequest(request));
+            var slot = TrackRequest(request);
+            // The §G4 causality record's Unity request identity: the slot
+            // is stamped with this domain's generation id, so a request a
+            // later domain hands the same number to is never confused with
+            // this window's. No open package window for the bound step —
+            // a custom Operation that never pre-armed — opens one here, so
+            // the approved lifecycle always gets attribution. The registry
+            // name, when the id carries one, pins the resolved package's
+            // own folder for the coverage judgement.
+            BusyAttribution.AttachRequest(
+                expectPresent
+                    ? BusyAttribution.Kind.PackageAdd
+                    : BusyAttribution.Kind.PackageRemove,
+                slot, s_domainId, RegistryNameOf(packageId));
+            return InitialToken(packageId, expectPresent, slot);
         }
 
         /// <summary>
@@ -278,8 +308,22 @@ namespace OpWeave.UnityAdapter
         /// <paramref name="packageId"/> is empty, or a remove wait whose id
         /// carries no registry package name.
         /// </exception>
-        public static JsonValue InitialToken(string packageId, bool expectPresent) =>
-            InitialToken(packageId, expectPresent, (int?)null);
+        public static JsonValue InitialToken(string packageId, bool expectPresent)
+        {
+            var token = InitialToken(packageId, expectPresent, (int?)null);
+            // The requestless form still triggers the resolve it waits
+            // on — the §G4 window opens without a Unity request identity.
+            // Armed after the token validates so a refused id opens none;
+            // a registry name pins the package's own folder for the
+            // coverage judgement (a Git id has none yet — the resolved
+            // name fills it at Success).
+            BusyAttribution.Begin(
+                expectPresent
+                    ? BusyAttribution.Kind.PackageAdd
+                    : BusyAttribution.Kind.PackageRemove,
+                packageName: RegistryNameOf(packageId));
+            return token;
+        }
 
         /// <summary>
         /// The step-end half of the §G4 package-wait lifecycle the
@@ -306,6 +350,9 @@ namespace OpWeave.UnityAdapter
             {
                 ReleaseRequest((int)(long)slot.Value!);
             }
+            // The window's other end: a wait that ends without a terminal
+            // check still closes the step's §G4 attribution record.
+            BusyAttribution.EndForBoundStep();
         }
 
         // The shared writer of the two public InitialToken forms.
@@ -469,9 +516,15 @@ namespace OpWeave.UnityAdapter
                 return null;
             }
             var status = request.Status;
+            var resolvedName =
+                request.IsCompleted && status == StatusCode.Success &&
+                request is AddRequest add
+                    ? add.Result?.name
+                    : null;
             return new RequestSnapshot(
                 request.IsCompleted, status,
-                status == StatusCode.Failure ? request.Error?.message : null);
+                status == StatusCode.Failure ? request.Error?.message : null,
+                resolvedName);
         }
 
         private static JsonValue WriteToken(
@@ -516,16 +569,25 @@ namespace OpWeave.UnityAdapter
         internal readonly struct RequestSnapshot
         {
             internal RequestSnapshot(
-                bool isCompleted, StatusCode status, string? errorMessage)
+                bool isCompleted, StatusCode status, string? errorMessage,
+                string? resolvedName = null)
             {
                 IsCompleted = isCompleted;
                 Status = status;
                 ErrorMessage = errorMessage;
+                ResolvedName = resolvedName;
             }
 
             internal bool IsCompleted { get; }
             internal StatusCode Status { get; }
             internal string? ErrorMessage { get; }
+            /// <summary>
+            /// The name the resolved package was installed under — an
+            /// <see cref="AddRequest"/> carries it in <c>Result</c>; a
+            /// remove request and every in-flight or failed snapshot
+            /// report null.
+            /// </summary>
+            internal string? ResolvedName { get; }
         }
 
         /// <summary>

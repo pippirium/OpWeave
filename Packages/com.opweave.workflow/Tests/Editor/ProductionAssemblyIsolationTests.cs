@@ -48,17 +48,20 @@ namespace OpWeave.UnityAdapter.Tests
             "OpWeave.Operations",
             "OpWeave.AgentApi",
             "OpWeave.Viewer",
+            "OpWeave.DocumentServices",
         };
 
         // Inspected whenever compiled; all may legitimately be absent:
         // OpWeave.Pipeline needs com.unity.pipeline (SPEC §H2 item 1),
         // OpWeave.GraphToolkit needs Unity 6000.5 (SPEC §0.5), OpWeave.Custom
         // is the user's custom-Operation assembly (SPEC §M.2) and does not
-        // exist in TestProject.
+        // exist in TestProject, and OpWeave.LegacyEditor needs a Unity older
+        // than 6000.5 (SPEC §0.5, §H9).
         private static readonly string[] ConditionalAssemblies =
         {
             "OpWeave.Pipeline",
             "OpWeave.GraphToolkit",
+            "OpWeave.LegacyEditor",
             "OpWeave.Custom",
         };
 
@@ -87,6 +90,22 @@ namespace OpWeave.UnityAdapter.Tests
                 inspected.Add(name);
             }
             Assert.That(inspected.Count, Is.GreaterThanOrEqualTo(RequiredProductionAssemblies.Length));
+        }
+
+        // T-W5.1-04: the legacy editor assembly exists only where it can
+        // run — compiled on Unity older than 6000.5, absent on 6000.5+
+        // (SPEC §0.5, §H9 構成 1).
+        [Test]
+        public void LegacyEditorAssembly_IsLoadedBelow6000_5_AndAbsentAbove()
+        {
+            var assembly = AssemblyReferenceInspector.FindAssembly("OpWeave.LegacyEditor");
+#if UNITY_6000_5_OR_NEWER
+            Assert.That(assembly, Is.Null,
+                "OpWeave.LegacyEditor must not compile on Unity 6000.5 or newer");
+#else
+            Assert.That(assembly, Is.Not.Null,
+                "OpWeave.LegacyEditor must be compiled on Unity older than 6000.5");
+#endif
         }
 
         [Test]

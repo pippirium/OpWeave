@@ -1433,7 +1433,10 @@ namespace OpWeave.UnityAdapter.Tests
             RunnerHostFixture? fixture = null;
             try
             {
-                fixture = new RunnerHostFixture(StoreRoot);
+                fixture = new RunnerHostFixture(StoreRoot)
+                {
+                    CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
+                };
                 var evidence = new FileEvidenceOperation(EvidenceOp, EvidenceFile);
                 var snapshot = ProbeSnapshot(
                     (new StartOperation(), OperationOrigin.Standard),
@@ -1531,7 +1534,10 @@ namespace OpWeave.UnityAdapter.Tests
                 var evidenceStepText =
                     persisted.Length > 2 ? persisted[2] : "0";
 
-                fixture = new RunnerHostFixture(StoreRoot);
+                fixture = new RunnerHostFixture(StoreRoot)
+                {
+                    CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
+                };
                 var snapshot = ProbeSnapshot(
                     (new StartOperation(), OperationOrigin.Standard),
                     (new FileEvidenceOperation(EvidenceOp, EvidenceFile),

@@ -243,6 +243,7 @@ namespace OpWeave.Core.Tests
                     new FakeRequirements(),
                     _ => new UndoScope(),
                     () => false,
+                    captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment,
                     monotonicTimerFactory: null,
                     releaseResource: releaseResource);
 
@@ -1035,6 +1036,118 @@ namespace OpWeave.Core.Tests
             Assert.AreEqual(RunState.Cancelled, fixture.Coordinator.StateOf(runId));
             Assert.AreEqual(
                 0, waitable.PollCalls, "no poll runs after the cancel");
+        }
+
+        // ── SPEC §E6 item 2 + §E0: a pending cancel wins over a pending
+        // review re-arm — the journaled NeedsReview step is cancelled
+        // (NeedsReview -> Cancelled), never left non-terminal under the
+        // cancelled Run ────────────────────────────────────────────────
+
+        [Test]
+        public void CancelWithPendingReviewRetryJournalsStepCancelled()
+        {
+            var fixture = NewFixture();
+            var op = new ReconcilableOperation(new[]
+            {
+                (ReconcileResult)new ReconcileResult.Unknown("State cannot be proven."),
+            });
+            fixture.Register(op, 'd');
+            var steps = new[]
+            {
+                Step(0, "n1", "test.e6e7.reconcilable", 'd',
+                    outputTypes: new Dictionary<string, string> { ["out"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 },
+                    retry: new RetryPolicy(MaxAttempts: 3, InitialBackoffMs: 500),
+                    idempotency: Idempotency.Reconcilable),
+                Step(1, "n2", "test.e6e7.reconcilable", 'd',
+                    outputTypes: new Dictionary<string, string> { ["out"] = "core.String" },
+                    idempotency: Idempotency.Reconcilable),
+            };
+            var runId = AcceptRun(fixture, Plan(steps));
+            Assert.IsTrue(fixture.Loop.Tick().Ok);
+            Assert.AreEqual(RunState.NeedsReview, fixture.Coordinator.StateOf(runId));
+            Assert.AreEqual(
+                1, RecordsOfType(fixture, JournalRecordType.StepNeedsReview).Count);
+
+            Assert.IsTrue(fixture.Coordinator.Cancel(runId, "stop it").Ok);
+            Assert.IsTrue(
+                fixture.Coordinator.ResolveReview(runId, ReviewDecision.RetryStep).Ok);
+            Assert.AreEqual(RunState.Running, fixture.Coordinator.StateOf(runId));
+
+            Assert.IsTrue(fixture.Loop.Tick().Ok);
+
+            // The pending cancel is consumed before the re-arm: the
+            // reviewed step's NeedsReview -> Cancelled is journaled at
+            // its recorded attempt, the remaining step is skipped and
+            // the Run ends Cancelled — never a NeedsReview step under a
+            // terminal Run.
+            var cancelledSteps = RecordsOfType(fixture, JournalRecordType.StepCancelled);
+            Assert.AreEqual(1, cancelledSteps.Count);
+            Assert.AreEqual(0, cancelledSteps[0].Step);
+            Assert.AreEqual(1, cancelledSteps[0].Attempt);
+            Assert.AreEqual("stop it", (string?)DataOf(cancelledSteps[0])["reason"]);
+            var skipped = RecordsOfType(fixture, JournalRecordType.StepSkipped);
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual(1, skipped[0].Step);
+            var finished = RecordsOfType(fixture, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            Assert.AreEqual("cancelled", (string?)DataOf(finished[0])["state"]);
+            Assert.AreEqual(RunState.Cancelled, fixture.Coordinator.StateOf(runId));
+            var fold = JournalFold.Empty();
+            foreach (var record in fixture.Store.Appended)
+            {
+                Assert.IsTrue(fold.Apply(record));
+            }
+            Assert.AreEqual(
+                StepState.Cancelled, fold.Steps()[0].State,
+                "the reviewed step's journaled end is Cancelled");
+            Assert.AreEqual(1, op.ExecuteCalls, "the reviewed step never re-executed");
+            Assert.AreEqual(1, op.ReconcileCalls);
+        }
+
+        // ── SPEC §E1: the start-gate fingerprint-mismatch cancel journals
+        // step_skipped for every still-Pending step before the terminal
+        // record — the same consequence the inactive-cancel finishes
+        // journal ─────────────────────────────────────────────────────
+
+        [Test]
+        public void FingerprintMismatchAtStartGateJournalsSkippedSteps()
+        {
+            // The used Operation is absent from the current Registry — a
+            // fingerprint mismatch — but still resolvable as an instance.
+            var fixture = NewFixture();
+            var op = new FlakyOperation("test.e6e7.flaky", failures: 0, Idempotency.Idempotent);
+            fixture.Ops[op.Descriptor.Id] = op;
+            var steps = new[]
+            {
+                Step(0, "n1", "test.e6e7.flaky", 'd',
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", "test.e6e7.flaky", 'd'),
+            };
+            var runId = AcceptRun(fixture, Plan(steps));
+
+            Assert.IsTrue(fixture.Loop.Tick().Ok);
+
+            var skipped = RecordsOfType(fixture, JournalRecordType.StepSkipped);
+            Assert.AreEqual(
+                2, skipped.Count,
+                "every still-Pending step is journaled step_skipped before the end");
+            Assert.AreEqual(0, skipped[0].Step);
+            Assert.AreEqual(1, skipped[1].Step);
+            Assert.AreEqual("unreached", (string?)DataOf(skipped[0])["reason"]);
+            var finished = RecordsOfType(fixture, JournalRecordType.RunFinished);
+            Assert.AreEqual(1, finished.Count);
+            Assert.AreEqual("cancelled", (string?)DataOf(finished[0])["state"]);
+            Assert.AreEqual("OW-RUN-011", (string?)DataOf(finished[0])["summary"]?["code"]);
+            Assert.AreEqual(RunState.Cancelled, fixture.Coordinator.StateOf(runId));
+            // The skips precede the terminal record.
+            Assert.Less(
+                fixture.Store.Appended.IndexOf(skipped[1]),
+                fixture.Store.Appended.IndexOf(finished[0]));
+            Assert.AreEqual(
+                0, RecordsOfType(fixture, JournalRecordType.StepStarted).Count);
+            Assert.AreEqual(0, op.ExecuteCalls, "no Operation is ever invoked");
         }
 
         // ── SPEC §E7: two retryable failures then success → Succeeded ────────

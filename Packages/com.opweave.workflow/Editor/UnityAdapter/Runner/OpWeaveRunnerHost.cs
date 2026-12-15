@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using OpWeave.Core;
@@ -129,7 +130,10 @@ namespace OpWeave.UnityAdapter
         /// means the SPEC default <c>debugLogging: false</c>;
         /// <paramref name="monotonicTimerFactory"/> replaces the Tick
         /// budget's <see cref="StopwatchMonotonicTimer"/> source — a test
-        /// seam only; omitted keeps the production stopwatch.
+        /// seam only; omitted keeps the production stopwatch;
+        /// <paramref name="captureEnvironment"/> supplies the normalized
+        /// SG-11 identifiers compared during recovery — omitted uses the real
+        /// <see cref="UnityEnvironmentSnapshot.Capture"/> path.
         /// </summary>
         /// <exception cref="ArgumentException">
         /// <paramref name="runStoreRoot"/> or <paramref name="editorSessionId"/>
@@ -152,7 +156,8 @@ namespace OpWeave.UnityAdapter
             IReadOnlyList<IRunAcceptanceGate>? additionalGates = null,
             RunResourceReleaseDispatcher? releaseResources = null,
             Func<bool>? debugLogging = null,
-            Func<IMonotonicTimer>? monotonicTimerFactory = null)
+            Func<IMonotonicTimer>? monotonicTimerFactory = null,
+            Func<Result<PlanEnvironment>>? captureEnvironment = null)
         {
             if (string.IsNullOrEmpty(runStoreRoot))
             {
@@ -234,6 +239,8 @@ namespace OpWeave.UnityAdapter
             gates.Add(new NonInteractiveApprovalGate(isBatchMode));
             _gates = gates;
             _releaseResources = releaseResources ?? new RunResourceReleaseDispatcher();
+            var recoveryEnvironment = captureEnvironment ??
+                new Func<Result<PlanEnvironment>>(() => UnityEnvironmentSnapshot.Capture());
             _changeSets = new ChangeSetTracker(runStoreRoot);
             _logCapture = new ConsoleLogCapture();
             _currentRegistry = currentRegistry;
@@ -264,6 +271,7 @@ namespace OpWeave.UnityAdapter
                 requirements(this),
                 openUndoScope,
                 opWeaveInitiatedBusy,
+                recoveryEnvironment,
                 tickBudgetMs,
                 monotonicTimerFactory: monotonicTimerFactory,
                 releaseResource: _releaseResources.Release,
@@ -297,6 +305,12 @@ namespace OpWeave.UnityAdapter
             // journaled terminal record is already durable, so this
             // subscription can never disturb the Run it follows.
             _coordinator.Events.RunStateChanged += OnRunStateChangedForRetention;
+            // SPEC §G4 attribution: a step's end closes the windows it
+            // opened (a script-write record survives its step's success —
+            // the induced compile is still to come), and a Run's terminal
+            // state clears everything that Run left open.
+            _coordinator.Events.StepStateChanged += OnStepStateChangedForAttribution;
+            _coordinator.Events.RunStateChanged += OnRunStateChangedForAttribution;
         }
 
         // The §F7 writer the coordinator's single run_finished writer calls
@@ -425,6 +439,14 @@ namespace OpWeave.UnityAdapter
             // abrupt termination never runs.
             ImportErrorCapture.BindStepLog(
                 stepJournal, request.Step.Index, FlushJournalSafely);
+            // The §G4 attribution binding: the causality records a
+            // compile/import-affecting Operation opens during Execute name
+            // this (Run, step, attempt, Operation id/version) — rebound on
+            // every context build like the captures above, so a record is
+            // always written against the step that triggered it.
+            BusyAttribution.BindStep(
+                runId, request.Step.Index, request.Attempt,
+                request.Step.OperationId, request.Step.Version);
             var context = new UnityStepContext(
                 request.Inputs,
                 request.InputTypes,
@@ -736,6 +758,7 @@ namespace OpWeave.UnityAdapter
             if (recovered.Ok && recovered.Value is { } report)
             {
                 RecordRecoveredRunSettings(report);
+                RearmApprovalDeadlines(report);
                 if (report.ExclusionHeld && !_coordinator.HoldsAnyRunLock())
                 {
                     RunLockHandoff.Clear(_runStoreRoot);
@@ -774,6 +797,57 @@ namespace OpWeave.UnityAdapter
                 }
             }
         }
+
+        // An adopted AwaitingApproval Run lost its expiry bookkeeping with
+        // the domain that recorded it — the approval service's pending list
+        // is in-memory. The deadline itself never moves: the journaled
+        // run_accepted ts is the accept instant the original deadline
+        // counted from and the Run's bound settings snapshot (the
+        // re-attachment record above — the same authority its §G1
+        // path_writable checks read) supplies approvalTimeoutMinutes, so
+        // the re-armed deadline is the one the wait always had, never
+        // restarted from "now". A wait already past it expires on the next
+        // Tick's sweep through the same OW-PERM-003 rejection path a live
+        // expiry takes — exactly once, however often a reload re-arms it:
+        // the journaled approval_rejected ends the Run terminal, out of
+        // every later pass's unfinished set. A deadline the durable
+        // evidence cannot prove — an unreadable accept instant, or no
+        // bound settings snapshot (the load already failed closed for the
+        // Run's own checks) — is armed already-expired rather than
+        // silently extended.
+        private void RearmApprovalDeadlines(RunRecoveryReport report)
+        {
+            foreach (var run in report.Runs)
+            {
+                if (run.Outcome != RunRecoveryOutcome.Reattached ||
+                    run.State != RunState.AwaitingApproval)
+                {
+                    continue;
+                }
+                if (_acceptedSettings.TryGetValue(run.RunId, out var settings) &&
+                    _coordinator.Get(run.RunId) is { } snapshot &&
+                    snapshot.CreatedAt is { } createdAt &&
+                    TryParseUtcTimestamp(createdAt, out var awaitingSince))
+                {
+                    _approvals.RearmAwaiting(
+                        run.RunId, awaitingSince, settings.ApprovalTimeoutMinutes);
+                }
+                else
+                {
+                    _approvals.RearmAwaiting(run.RunId, DateTimeOffset.MinValue, 0);
+                }
+            }
+        }
+
+        // The §0.4 journal timestamp ("yyyy-MM-ddTHH:mm:ss.fffZ") as an
+        // instant — the durable accept point a re-armed approval deadline
+        // counts from.
+        private static bool TryParseUtcTimestamp(string? text, out DateTimeOffset instant) =>
+            DateTimeOffset.TryParse(
+                text,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out instant);
 
         /// <summary>
         /// The SPEC §1.4 / §E1 Edit-Mode re-entry reconciliation of the Suspended
@@ -1038,8 +1112,56 @@ namespace OpWeave.UnityAdapter
             _coordinator.Events.RunStateChanged -= _logCapture.OnRunStateChanged;
             _logCapture.Dispose();
             _coordinator.Events.RunStateChanged -= OnRunStateChangedForRetention;
+            _coordinator.Events.StepStateChanged -= OnStepStateChangedForAttribution;
+            _coordinator.Events.RunStateChanged -= OnRunStateChangedForAttribution;
             _changeSets.Dispose();
             _coordinator.Dispose();
+        }
+
+        // The §G4 attribution bookkeeping driven by the §E8 step events:
+        // a step that ends non-successfully — Failed, Cancelled, Skipped
+        // or NeedsReview — loses every window it opened; a succeeded step
+        // closes its wait windows but keeps a script-write record and a
+        // package record whose request already succeeded (either induced
+        // compile is legitimately still to come), and ends the ambient
+        // step binding so a context-free InitialToken arms nothing.
+        private static void OnStepStateChangedForAttribution(StepStateChanged change)
+        {
+            try
+            {
+                switch (change.State)
+                {
+                    case StepState.Succeeded:
+                        BusyAttribution.OnStepEnded(change.RunId, change.Step, succeeded: true);
+                        break;
+                    case StepState.Failed or StepState.Cancelled or
+                         StepState.Skipped or StepState.NeedsReview:
+                        BusyAttribution.OnStepEnded(change.RunId, change.Step, succeeded: false);
+                        break;
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+            }
+        }
+
+        // The Run-terminal half: a terminal Run's windows are all cleared —
+        // a Suspended or NeedsReview Run keeps them, since a resumed or
+        // review-continued step owns the same trigger it started.
+        private static void OnRunStateChangedForAttribution(RunStateChanged change)
+        {
+            try
+            {
+                if (change.State is RunState.Succeeded or RunState.Failed or RunState.Cancelled)
+                {
+                    BusyAttribution.OnRunEnded(change.RunId);
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+            }
         }
 
         // The update-callback wrapper: diagnostics that mean the tick itself
@@ -1181,12 +1303,11 @@ namespace OpWeave.UnityAdapter
         /// falling back to <see cref="EmptyRegistry"/> until the first build
         /// lands; the second acceptance gate refuses new Runs while the
         /// Registry is stale (SPEC §C3 rule 9, SG-18: settings error → stale
-        /// Registry → Plan permission). One seam stays a placeholder until its
-        /// owning ticket lands: <c>opWeaveInitiatedBusy</c> reports
-        /// <see langword="false"/> until the §G4 wait conditions track
-        /// OpWeave-triggered compiles — the conservative §1.4 reading (an
-        /// OpWeave compile then suspends instead of waiting) until then. The
-        /// §E6 item 4 release dispatcher carries the handler of every resource
+        /// Registry → Plan permission). <c>opWeaveInitiatedBusy</c> reads
+        /// the §G4 attribution tracker (<see cref="BusyAttribution"/>): a
+        /// busy period an open causality record owns keeps the Run Running,
+        /// every other verdict suspends it. The §E6 item 4 release
+        /// dispatcher carries the handler of every resource
         /// kind a standard Operation acquires — currently SPEC §G6's
         /// <c>prefab_edit</c>, registered at the end of this method; an
         /// unregistered kind still fails safe — the acquisition stays
@@ -1211,7 +1332,7 @@ namespace OpWeave.UnityAdapter
                     new EditorRequirementEvaluator(
                         () => host.ActiveRunAllowedPaths ?? Array.Empty<string>())),
                 EditorUndoScope.Open,
-                () => false,
+                () => BusyAttribution.IsOwnedBusy(),
                 () => probe.IsBatchMode,
                 ClampTickBudget(loaded.TickBudgetMs),
                 new IRunAcceptanceGate[] { new StaleRegistryGate(RegistryStale) },

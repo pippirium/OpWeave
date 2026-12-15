@@ -58,6 +58,11 @@ namespace OpWeave.UnityAdapter.Tests
         [TearDown]
         public void TearDown()
         {
+            foreach (var host in _genericHosts)
+            {
+                host.Dispose();
+            }
+            _genericHosts.Clear();
             foreach (var fixture in _fixtures)
             {
                 fixture.Dispose();
@@ -302,6 +307,250 @@ namespace OpWeave.UnityAdapter.Tests
                     ("s", "h")));
         }
 
+        // ══ T-W4.6-14 generic boundary rows ═════════════════════════════
+        //
+        // The coverage manifest's harness-level fault points for the §F5
+        // Reconcilable set: preflight (accepted, never ticked — the
+        // journal ends at run_started), journal-append (a torn tail
+        // record the §F3 reader drops with OW-STORE-002), cache-write (a
+        // torn state.json under an intact journal — the projection
+        // rebuilds) and domain-reload (the same-session host — §F5 case
+        // 2's applied world re-judged with session evidence intact).
+        // The package Operations' domain-reload cells live in
+        // GitPackageInterruptionReloadTests' real reload boundary.
+
+        private static IEnumerable<TestCaseData> GenericRows()
+        {
+            foreach (var key in AtF07Matrix.OpKeys)
+            {
+                foreach (var same in new[] { true, false })
+                {
+                    yield return new TestCaseData(key, same)
+                        .SetName(key + (same ? " same-session"
+                            : " new-session"));
+                }
+            }
+        }
+
+        // The manifest fault point one generic row injects, carried in
+        // the TestCaseData so the manifest consistency check derives
+        // this suite's (key, fault, mode) coverage from these members
+        // instead of mirroring them.
+        private static IEnumerable<TestCaseData> GenericRowsFor(
+            string fault) =>
+            GenericRows().Select(d =>
+                new TestCaseData(d.Arguments[0], fault, d.Arguments[1])
+                {
+                    TestName = d.TestName + " " + fault,
+                });
+
+        internal static IEnumerable<TestCaseData> GenericPreflightRows() =>
+            GenericRowsFor("preflight");
+        internal static IEnumerable<TestCaseData>
+            GenericJournalAppendRows() => GenericRowsFor("journal-append");
+        internal static IEnumerable<TestCaseData>
+            GenericCacheWriteRows() => GenericRowsFor("cache-write");
+
+        // The domain-reload cells are same-session only, and the package
+        // Operations' reload boundary is GitPackageInterruptionReloadTests'
+        // real reload — the manifest's own harness mapping.
+        internal static IEnumerable<string> DomainReloadOps =>
+            AtF07Matrix.OpKeys.Where(k =>
+                k != "package.add" && k != "package.remove" &&
+                k != "prefab.open_contents");
+
+        private List<OpWeaveRunnerHost> _genericHosts =
+            new List<OpWeaveRunnerHost>();
+
+        // The recovery driver returns the clock-owning fixture too —
+        // the host-driven Settle advances it per tick so a Waiting
+        // step's due poll actually fires. New-session disposes the
+        // arranging fixture before its successor is built (the parked
+        // Run's coordinator.lock is share-mode-0) and removes it from
+        // _fixtures so nothing is disposed twice.
+        private (RunnerHostFixture Fixture, OpWeaveRunnerHost Host)
+            GenericRecoveryHost(
+                RunnerHostFixture before, MatrixOp op, bool sameSession)
+        {
+            if (sameSession)
+            {
+                before.Host.Dispose();
+                var host = AtF07Matrix.SameSessionHost(before);
+                _genericHosts.Add(host);
+                return (before, host);
+            }
+            _fixtures.Remove(before);
+            before.Dispose();
+            var next = Fixture2(op);
+            return (next, next.Host);
+        }
+
+        // The uniform generic assertion: the step reached its durable
+        // outcome exactly once (an immediate Operation's
+        // step_succeeded{0}, a package waitable's own step_waiting{0}),
+        // no step_needs_review, no duplicate record. A parked-tail row
+        // resumes (run_resumed); a preflight row's never-started Run is
+        // adopted at its Queued position — SPEC §F4 writes no
+        // run_resumed for a Run that was never suspended — and starts
+        // once under its own gate.
+        private static void AssertGenericResumed(
+            string root, string key, string runId, bool waitable,
+            bool reattached, string because)
+        {
+            if (reattached)
+            {
+                Assert.IsFalse(
+                    RunnerHostFixture.JournalHas(root, runId,
+                        "\"type\":\"run_resumed\""),
+                    because + ": an adopted-queued Run journals no " +
+                    "run_resumed — it was never suspended; journal: " +
+                    string.Join(" | ", AtF07Matrix.Lines(root, runId)));
+                Assert.AreEqual(1,
+                    AtF07Matrix.Lines(root, runId).Count(l =>
+                        l.Contains("\"type\":\"run_started\"")),
+                    because + ": the adopted Run starts exactly once " +
+                    "under its own start gate");
+            }
+            else
+            {
+                Assert.IsTrue(
+                    RunnerHostFixture.JournalHas(root, runId,
+                        "\"type\":\"run_resumed\""),
+                    because + ": the generic row resumes; journal: " +
+                    string.Join(" | ", AtF07Matrix.Lines(root, runId)));
+            }
+            Assert.AreEqual(1,
+                AtF07Matrix.Lines(root, runId).Count(l =>
+                    l.Contains("\"type\":\"step_started\"") &&
+                    l.Contains("\"step\":0")),
+                because + ": the step starts exactly once — never " +
+                "duplicated");
+            if (!waitable)
+            {
+                Assert.AreEqual(1,
+                    AtF07Matrix.Lines(root, runId).Count(l =>
+                        l.Contains("\"type\":\"step_succeeded\"") &&
+                        l.Contains("\"step\":0")),
+                    because + ": the step succeeds exactly once");
+            }
+            Assert.IsFalse(
+                RunnerHostFixture.JournalHas(root, runId,
+                    "\"type\":\"step_needs_review\""),
+                because + ": a generic row never reviews");
+        }
+
+        private static bool Waitable(string key) =>
+            key == "package.add" || key == "package.remove";
+
+        private void RunGeneric(
+            string key, string fault, bool sameSession)
+        {
+            _key = key;
+            _case = 0;
+            AtF07Matrix.EnsureBaseScene();
+            var root = Store;
+            CleanStoreRoot(root);
+            var op = Build(key);
+            var f1 = Fixture1(op);
+            op.Prep();
+            string runId;
+            if (fault == "preflight")
+            {
+                var (plan, doc) = PlanFor(op);
+                runId = AtF07Matrix.Accept(f1, plan, doc);
+                // The save_contents ownership binding is part of the
+                // arranged world — the session the Run "opened" — and
+                // Park applies it between accept and the first tick; a
+                // never-ticked cell needs the same arrange or the step
+                // correctly refuses OW-UNITY-002 against the foreign
+                // root.
+                op.Bind?.Invoke(runId);
+            }
+            else
+            {
+                runId = AtF07Matrix.Park(f1, op);
+                op.Applied();
+                switch (fault)
+                {
+                    case "journal-append":
+                        File.AppendAllText(
+                            RunnerHostFixture.JournalPath(root, runId),
+                            "{\"seq\":999,\"ts\":\"2026-11-06T00:00:00.000Z\"" +
+                            ",\"type\":\"step_waiting\",\"step\":1,\"until" +
+                            "\":\"de");
+                        break;
+                    case "cache-write":
+                        File.WriteAllText(
+                            Path.Combine(root, "Runs", runId, "state.json"),
+                            "{\"version\":1,\"state\":\"R",
+                            AtF07Matrix.Utf8);
+                        break;
+                    case "domain-reload":
+                        AtF07Matrix.TruncateStarted(root, runId);
+                        break;
+                }
+            }
+            var (fixture, host) = GenericRecoveryHost(f1, op, sameSession);
+            if (fault == "journal-append")
+            {
+                var fold = host.Store.Load(runId);
+                Assert.IsTrue(fold.Ok,
+                    key + ": journal fold failed: " +
+                    AtF07Matrix.Describe(fold.Diagnostics));
+                Assert.IsTrue(
+                    fold.Diagnostics.Any(d => d.Code == "OW-STORE-002"),
+                    key + ": the torn tail records the OW-STORE-002 " +
+                    "drop; diagnostics: " +
+                    AtF07Matrix.Describe(fold.Diagnostics));
+            }
+            AtF07Matrix.Recover(host);
+            AtF07Matrix.Settle(host, fixture, root, runId, waitStep: -1);
+            if (fault == "domain-reload")
+            {
+                var verdict = op.C2;
+                var because = key + " domain-reload";
+                if (verdict == MatrixVerdict.Reexec)
+                {
+                    AtF07Matrix.AssertReexecuted(root, host, runId, because);
+                }
+                else if (verdict == MatrixVerdict.Adopted)
+                {
+                    AtF07Matrix.AssertAdopted(root, host, runId, because);
+                }
+                else
+                {
+                    AtF07Matrix.AssertNeedsReview(root, host, runId, because);
+                }
+                op.AfterC2?.Invoke();
+            }
+            else
+            {
+                AssertGenericResumed(
+                    root, key, runId, Waitable(key),
+                    reattached: fault == "preflight", key + " " + fault);
+            }
+        }
+
+        [TestCaseSource(nameof(GenericPreflightRows))]
+        public void Generic_Preflight_NeverTicked_Resumes(
+            string key, string fault, bool sameSession) =>
+            RunGeneric(key, fault, sameSession);
+
+        [TestCaseSource(nameof(GenericJournalAppendRows))]
+        public void Generic_JournalAppend_TornTailDropped_Resumes(
+            string key, string fault, bool sameSession) =>
+            RunGeneric(key, fault, sameSession);
+
+        [TestCaseSource(nameof(GenericCacheWriteRows))]
+        public void Generic_CacheWrite_CorruptState_RebuildsAndResumes(
+            string key, string fault, bool sameSession) =>
+            RunGeneric(key, fault, sameSession);
+
+        [TestCaseSource(nameof(DomainReloadOps))]
+        public void Generic_DomainReload_AppliedWorld_PolicyVerdict(
+            string key) =>
+            RunGeneric(key, "domain-reload", sameSession: true);
+
         // ══ SPEC §F5 case 1: journal cut at StepStarted.
         [TestCaseSource(nameof(Ops))]
         public void Case1_JournalCutAtStepStarted(string key) => RunCase(key, 1);
@@ -322,6 +571,88 @@ namespace OpWeave.UnityAdapter.Tests
         [TestCaseSource(nameof(Ops))]
         public void Case5_ArtifactChangedByAnotherOperation(string key) =>
             RunCase(key, 5);
+
+        // ── T-W4.6-13: FindObjectsByType overload regression ────────────
+
+        // T-W4.6-10 corrected the four AT-F07 call sites to the
+        // version-neutral two-argument generic
+        // FindObjectsByType<T>(FindObjectsInactive, FindObjectsSortMode) —
+        // the one-argument generic FindObjectsByType<T>(FindObjectsInactive)
+        // does not exist on Unity 6000.0.x, and a regression to it compiles
+        // on 6000.5 while breaking the 6000.0 line. These focused tests pin
+        // the required behavior on both Editor lines: controlled inactive
+        // objects are returned alongside active ones, the first argument is
+        // honored, and every comparison is an unordered set/count — never
+        // enumeration order.
+        [Test]
+        public void TwoArgFindObjectsByType_IncludesActiveAndInactiveGameObjects()
+        {
+            AtF07Matrix.EnsureBaseScene();
+            var active = new GameObject("Atf07MRegActive");
+            var inactive = new GameObject("Atf07MRegInactive");
+            inactive.SetActive(false);
+            try
+            {
+                var included = UnityEngine.Object.FindObjectsByType<GameObject>(
+                        FindObjectsInactive.Include, FindObjectsSortMode.None)
+                    .Where(g => g.name.StartsWith(
+                        "Atf07MReg", StringComparison.Ordinal))
+                    .ToList();
+                Assert.AreEqual(2, included.Count,
+                    "the Include overload returns both controlled objects");
+                Assert.That(
+                    included, Is.EquivalentTo(new[] { active, inactive }),
+                    "unordered set equality — enumeration order is never relied on");
+                var excluded = UnityEngine.Object.FindObjectsByType<GameObject>(
+                        FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+                    .Where(g => g.name.StartsWith(
+                        "Atf07MReg", StringComparison.Ordinal))
+                    .ToList();
+                Assert.That(
+                    excluded, Is.EquivalentTo(new[] { active }),
+                    "the first argument is honored — Exclude drops the inactive object");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(active);
+                UnityEngine.Object.DestroyImmediate(inactive);
+            }
+        }
+
+        [Test]
+        public void TwoArgFindObjectsByType_IncludesInactiveObjectsThroughHelpers()
+        {
+            AtF07Matrix.EnsureBaseScene();
+            var active = new GameObject("Atf07MRegTActive");
+            var inactive = new GameObject("Atf07MRegTInactive");
+            inactive.SetActive(false);
+            try
+            {
+                // The two <Transform> call sites (AtF07Matrix.FindByName /
+                // CountByName) and the <GameObject> site (Named) share the
+                // same two-argument overload.
+                var foundInactive = AtF07Matrix.FindByName("Atf07MRegTInactive");
+                Assert.AreEqual(inactive, foundInactive,
+                    "FindByName must resolve the inactive object");
+                Assert.IsFalse(foundInactive.activeInHierarchy,
+                    "the resolved object is the inactive one");
+                Assert.AreEqual(
+                    1, AtF07Matrix.CountByName("Atf07MRegTInactive"),
+                    "CountByName must count the inactive object");
+                Assert.AreEqual(
+                    1, AtF07Matrix.CountByName("Atf07MRegTActive"),
+                    "CountByName must count the active object");
+                Assert.That(
+                    Named("Atf07MRegTInactive"),
+                    Is.EquivalentTo(new[] { inactive }),
+                    "the unordered GameObject set holds the inactive object");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(active);
+                UnityEngine.Object.DestroyImmediate(inactive);
+            }
+        }
 
         // ── The twenty-Operation spec table ─────────────────────────────
 

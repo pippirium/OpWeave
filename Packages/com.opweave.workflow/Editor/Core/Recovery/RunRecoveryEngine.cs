@@ -45,8 +45,9 @@ namespace OpWeave.Core.Recovery
     /// it is the residue that keeps <see cref="RunCoordinator.TryStartNext"/>
     /// answering OW-RUN-002 for new mutating Runs until a human decision ends the
     /// recorded Run, which is the fail-closed intent of §E2 item 3 ("二重実行はし
-    /// ない"). Only a record the journals positively disprove (its Run is
-    /// terminal) is treated as stale and emptied.</para>
+    /// ない"). Only a record the journals positively disprove (its Run's
+    /// <c>run_finished</c> is folded — a folded Cancelled without it is still
+    /// unfinished) is treated as stale and emptied.</para>
     /// <para><b>The exclusion is handed over, never duplicated.</b> The pass offers
     /// its own handle to
     /// <see cref="RunCoordinator.AdoptRecoveredRun(RunSnapshot, CoordinatorRunLock?)"/>
@@ -71,8 +72,9 @@ namespace OpWeave.Core.Recovery
     /// residue left in place, so neither that Run nor a new one runs.</para>
     /// <para><b>NeedsReview without a record.</b> SPEC §F2 has no run-level
     /// NeedsReview record — <c>step_needs_review</c> is the record that moves a Run
-    /// there, and it belongs to the §F5 decision the resume driver makes for a
-    /// step. A verdict this pass reaches BEFORE any Run's journal was driven (no
+    /// there, and it belongs to a step-linked recovery decision (the §F5 resume
+    /// decision or the strict pre-start environment gate). A verdict this pass
+    /// reaches BEFORE any Run's journal was driven (no
     /// exclusion, an unreadable <c>lock.json</c>, an unverifiable residue, a record
     /// that contradicts the journal) is therefore reported, not written: nothing
     /// durable is claimed, nothing is resumed, and the ticket's "NeedsReview or no
@@ -85,10 +87,17 @@ namespace OpWeave.Core.Recovery
     /// </remarks>
     internal sealed class RunRecoveryEngine
     {
-        // SPEC §F4 item 1's "未終了の Run": every non-terminal §E1 state. A
-        // journaled NeedsReview Run belongs here — it is not finished, SPEC §F8
-        // forbids deleting it, and re-attaching it is what makes the human
-        // ResolveReview decision reachable again after a reload.
+        // SPEC §F4 item 1's "未終了の Run": every non-terminal §E1 state, plus
+        // the decided-but-unrecorded Cancelled — an approval_rejected or
+        // review_resolved{abort} decision folds to Cancelled before its
+        // run_finished reaches disk, and the interrupted finish still owes the
+        // step records, the §E6 item 4 release and the terminal record. The
+        // classification below discriminates on the loaded snapshot's Ended,
+        // so a Cancelled entry whose run_finished IS folded stays out of every
+        // unfinished set. A journaled NeedsReview Run belongs here too — it is
+        // not finished, SPEC §F8 forbids deleting it, and re-attaching it is
+        // what makes the human ResolveReview decision reachable again after a
+        // reload.
         private static readonly IReadOnlyList<RunState> UnfinishedStates = new[]
         {
             RunState.Queued,
@@ -96,6 +105,7 @@ namespace OpWeave.Core.Recovery
             RunState.Running,
             RunState.Suspended,
             RunState.NeedsReview,
+            RunState.Cancelled,
         };
 
         private readonly RunCoordinator _coordinator;
@@ -189,6 +199,43 @@ namespace OpWeave.Core.Recovery
                 {
                     inactive.Add(entry.RunId);
                 }
+                else if (entry.State == RunState.Cancelled)
+                {
+                    // A folded run_finished — the Run IS finished: it is left
+                    // untouched, unreported and never re-journaled. Only a
+                    // Cancelled entry whose terminal record is still missing —
+                    // the interrupted decided end — joins the unfinished set,
+                    // and which set is decided by whether the Run ever held the
+                    // exclusion. The approval_rejected of a still-AwaitingApproval
+                    // Run is journaled before run_started, so that Run never held
+                    // it: its interrupted finish mutates nothing and is completed
+                    // beside the inactive Runs — as a mutating claimant it would
+                    // keep a healthy Running Run out of the takeover arbitration
+                    // (the §E2 item 2 contradiction arm). A started Run's
+                    // cancelled fold — a review_resolved{abort} can only decide a
+                    // Run that started — stays a mutating claimant, as does an
+                    // entry the journal cannot prove either way: the arbitration
+                    // fails closed on it.
+                    var loaded = LoadRecordedRun(entry.RunId);
+                    if (loaded.Ok && loaded.Value is { } snapshot)
+                    {
+                        if (!snapshot.Ended)
+                        {
+                            if (RunCoordinator.CancelledRunStarted(snapshot))
+                            {
+                                mutating.Add(entry.RunId);
+                            }
+                            else
+                            {
+                                inactive.Add(entry.RunId);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        mutating.Add(entry.RunId);
+                    }
+                }
                 else
                 {
                     mutating.Add(entry.RunId);
@@ -230,13 +277,21 @@ namespace OpWeave.Core.Recovery
                         residue.RunId, RunRecoveryOutcome.NeedsReview, null));
                     unreconciled = true;
                 }
-                else if (IsTerminal(claimed.Value.State))
+                else if (claimed.Value.Ended && IsTerminal(claimed.Value.State))
                 {
-                    // The journal proves the recorded Run finished: the record is
-                    // stale residue, not a live owner. A still-unfinished mutating
-                    // Run alongside it contradicts the record — the crash-during-
-                    // update case of SPEC §E2 item 3, which reconciles to
-                    // NeedsReview and is never double-executed.
+                    // The journal proves the recorded Run finished — its
+                    // run_finished is folded and the fold still reconstructs a
+                    // terminal state: the record is stale residue, not a live
+                    // owner. Both marks are required: a folded Cancelled whose
+                    // terminal record is still missing is an interrupted
+                    // decided end, and a finished journal a later unknown
+                    // required record contradicts folds NeedsReview with Ended
+                    // set — neither is a finished Run, and each stays in its
+                    // unfinished set like every unfinished state.
+                    // A still-unfinished mutating Run alongside it contradicts
+                    // the record — the crash-during-update case of SPEC §E2
+                    // item 3, which reconciles to NeedsReview and is never
+                    // double-executed.
                     if (mutating.Count > 0)
                     {
                         diagnostics.Add(Unreconciled(
@@ -254,10 +309,29 @@ namespace OpWeave.Core.Recovery
                     takeoverRecorded = true;
                     mutating.Remove(residue.RunId);
                 }
+                else if (claimed.Value.State == RunState.Cancelled)
+                {
+                    // The recorded owner is an unended cancelled Run that
+                    // never started — the only Cancelled entry the
+                    // classification keeps outside the mutating claimants,
+                    // in the inactive list. The journal's end marker is
+                    // still missing, so the folded Cancelled state proves
+                    // nothing against the record: it is no stale residue
+                    // and is never emptied on that premise — the Run is
+                    // taken over and its orderly completion empties
+                    // lock.json itself. It still never counts toward the
+                    // §E2 item 2 claimant arm: the contradiction arm below
+                    // fires only when a second mutating journal exists.
+                    takeover = residue.RunId;
+                    takeoverRecorded = true;
+                    inactive.Remove(residue.RunId);
+                }
                 else
                 {
                     // The record claims a Run the journal shows holds no exclusion
-                    // (Queued/AwaitingApproval) as its owner: contradictory
+                    // (Queued/AwaitingApproval — a Run that never started can
+                    // never have recorded itself as the owner) as its owner:
+                    // contradictory
                     // persisted state, answered the same safe way — no takeover, the
                     // record stays, and new mutating Runs keep failing closed until
                     // a human decision ends the recorded Run.
@@ -279,7 +353,7 @@ namespace OpWeave.Core.Recovery
                 mutating.RemoveAt(0);
             }
 
-            // A record naming one unfinished mutating Run does not arbitrate a
+            // A record naming one unfinished Run does not arbitrate a
             // second unfinished journal that also claims a mutating state: here the
             // record is not the arbiter, it is one of the claimants, which is the
             // same §E2 item 2 contradiction seen when no record exists at all. The
@@ -299,7 +373,7 @@ namespace OpWeave.Core.Recovery
             if (takeover is null && mutating.Count > 0)
             {
                 var unresolved = contradictoryRecord
-                    ? "The recorded Run lock state names an unfinished mutating Run while another unfinished Run also claims a mutating state; no Run is taken over."
+                    ? "The recorded Run lock state names an unfinished Run while another unfinished Run also claims a mutating state; no Run is taken over."
                     : "The unfinished Run cannot be reconciled with the recorded lock state; it is not resumed.";
                 foreach (var runId in mutating)
                 {
@@ -332,6 +406,11 @@ namespace OpWeave.Core.Recovery
             // Queued and AwaitingApproval Runs hold no exclusion (SPEC §E2): they
             // are re-attached so the start gate and the human approval decision
             // find them again after the reload, and nothing is driven for them.
+            // A decided-but-unrecorded Cancelled Run that never started rides the
+            // same path — its interrupted finish mutates nothing, so it is
+            // completed without the exclusion (step_skipped, run_finished with
+            // the rejection's OW-PERM-003 — the identical records the live path
+            // writes).
             foreach (var runId in inactive)
             {
                 var reattached = _loop.Resume(runId);

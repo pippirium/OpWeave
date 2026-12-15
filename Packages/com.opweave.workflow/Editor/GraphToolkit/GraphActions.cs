@@ -6,6 +6,7 @@ using OpWeave.Core;
 using OpWeave.Core.Compiler;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Runtime;
+using OpWeave.DocumentServices;
 using OpWeave.UnityAdapter;
 using UnityEditor;
 using UnityEngine;
@@ -219,6 +220,7 @@ namespace OpWeave.GraphToolkit
                     Flatten(outcome.Diagnostics));
             }
             var plan = report.Plan;
+            var preStartConfirmed = true;
             if (plan.Approvals.Count > 0)
             {
                 // SPEC §H4 item 4: one pre-start confirmation listing every
@@ -227,57 +229,29 @@ namespace OpWeave.GraphToolkit
                 // renders, minus a Run id — none exists yet.
                 var detail = RunApprovalDetail.Build(
                     "", plan, outcome.Snapshot, null);
-                if (!ConfirmAskEffects(detail))
+                preStartConfirmed = ConfirmAskEffects(detail);
+                if (!preStartConfirmed)
                 {
-                    var declined = new List<Diagnostic>
-                    {
-                        ErrorCodes.Create(
-                            ErrorCodes.OW_PERM_003,
-                            "The Run was not started: its ask effects were declined."),
-                    };
                     Debug.LogWarning(
                         "OW-PERM-003: The Run was not started: its ask effects were declined.");
-                    return GraphActionResult.Failed(
-                        "Run declined: " + plan.Approvals.Count +
-                        " ask effect(s) were not approved (OW-PERM-003).",
-                        declined);
                 }
             }
-            var accepted = host.AcceptRun(
-                plan,
-                outcome.Document!,
-                ActorKind.Human,
-                // planHash-bound (SPEC §D7 item 7); queue: the GUI Run
-                // waits in the §E2 item 2 queue rather than refusing a
-                // busy Runner outright.
-                new AcceptOptions(plan.PlanHash, Queue: true));
-            if (!accepted.Ok || accepted.Value is null)
+            // The acceptance chain lives in DocumentRunAcceptance: the
+            // pre-start consent feeds it, the production AcceptRun gate
+            // chain is planHash-bound (SPEC §D7 item 7), and an
+            // awaiting-approval handle is approved through the same
+            // human-only journal path the Run Viewer uses (SPEC §H4
+            // item 3).
+            var accepted = DocumentRunAcceptance.Accept(
+                host, plan, outcome.Document!, preStartConfirmed);
+            if (!accepted.Ok)
             {
                 return GraphActionResult.Failed(
-                    "Run was refused at acceptance.", accepted.Diagnostics);
+                    accepted.Message, accepted.Diagnostics, accepted.RunId);
             }
-            var handle = accepted.Value;
-            if (handle.State == RunState.AwaitingApproval)
-            {
-                // The panel's approval lands through the same human-only
-                // journal path the Run Viewer uses — approval_granted
-                // bound to exactly this planHash (SPEC §H4 item 3).
-                var approved = host.Approvals.Approve(handle.RunId, plan.PlanHash);
-                if (!approved.Ok || approved.Value is null)
-                {
-                    return GraphActionResult.Failed(
-                        "Run " + handle.RunId + " is awaiting approval but the " +
-                        "approval decision failed.",
-                        approved.Diagnostics,
-                        handle.RunId);
-                }
-                handle = approved.Value;
-            }
-            GraphExecutionDisplay.Attach(graph, host.Events, handle.RunId);
+            GraphExecutionDisplay.Attach(graph, host.Events, accepted.RunId!);
             return GraphActionResult.Passed(
-                "Run " + handle.RunId + " accepted (" + handle.State + ").",
-                accepted.Diagnostics,
-                handle.RunId);
+                accepted.Message, accepted.Diagnostics, accepted.RunId);
         }
 
         /// <summary>

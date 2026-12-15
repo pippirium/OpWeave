@@ -87,6 +87,10 @@ namespace OpWeave.UnityAdapter.Tests
         // a Plan step unstarted in the same Tick (the Issue #323 class of
         // timing defect). Null keeps the production StopwatchMonotonicTimer.
         internal Func<IMonotonicTimer>? MonotonicTimerFactory;
+        // Reload acceptance tests that compile through the production/live provenance
+        // must recover against the same live SG-11 capture; hand-built fixture Plans
+        // keep the deterministic default below.
+        internal Func<Result<PlanEnvironment>> CaptureEnvironment = TestEnvironment.Capture;
         internal readonly string Root;
         internal readonly string SessionId;
 
@@ -127,7 +131,8 @@ namespace OpWeave.UnityAdapter.Tests
                     _ => false,
                     (_, _) => false)),
             EditorUndoScope.Open,
-            () => OpWeaveBusy,
+            () => OpWeaveBusy ||
+                BusyAttribution.IsOwnedBusy(Editor.IsCompiling, Editor.IsUpdating),
             () => IsBatchMode,
             50,
             ExtraGates,
@@ -139,7 +144,8 @@ namespace OpWeave.UnityAdapter.Tests
             debugLogging: () =>
                 LoadSettings() is { Ok: true, Value: { } settings } &&
                 settings.DebugLogging,
-            monotonicTimerFactory: MonotonicTimerFactory);
+            monotonicTimerFactory: MonotonicTimerFactory,
+            captureEnvironment: () => CaptureEnvironment());
 
         /// <summary>Subscribes the real Editor lifecycle events (reload tests).</summary>
         internal void Install()
@@ -214,6 +220,10 @@ namespace OpWeave.UnityAdapter.Tests
             }
             // Drops held OS exclusions so the probe root can be deleted.
             _host?.Dispose();
+            // The §G4 attribution windows live in SessionState — outside any
+            // fixture — so a run left mid-wait would otherwise leak records
+            // into the next suite's busy judgements.
+            BusyAttribution.Clear();
         }
 
         // ── Plan/document builders ───────────────────────────────────────────
@@ -641,5 +651,18 @@ namespace OpWeave.UnityAdapter.Tests
             {
             }
         }
+    }
+
+    // Editor-side hand-built plans use this fixed SG-11 fixture environment.
+    // The host still exercises the real recovery-comparison seam while the
+    // capture value remains deterministic across the two supported Editors.
+    internal static class TestEnvironment
+    {
+        private static readonly PlanEnvironment s_current = new PlanEnvironment(
+            "6000.0.85f1", "windows", "windows", "mono", "netstandard2.1",
+            Array.Empty<string>());
+
+        internal static Result<PlanEnvironment> Capture() =>
+            Result<PlanEnvironment>.Success(s_current);
     }
 }

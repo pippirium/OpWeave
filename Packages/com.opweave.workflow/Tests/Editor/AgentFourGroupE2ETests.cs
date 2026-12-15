@@ -739,6 +739,7 @@ namespace OpWeave.UnityAdapter.Tests
                     LiveRequirements = true,
                     OpWeaveBusy = true,
                     SnapshotOverride = build.Snapshot,
+                    CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
                 };
                 fixture.Install();
                 var host = fixture.Host;
@@ -921,6 +922,7 @@ namespace OpWeave.UnityAdapter.Tests
                     LiveRequirements = true,
                     OpWeaveBusy = true,
                     SnapshotOverride = build.Snapshot,
+                    CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
                 };
                 fixture.Install();
                 var host = fixture.Host;
@@ -1104,6 +1106,7 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     LiveRequirements = true,
                     SnapshotOverride = build.Snapshot,
+                    CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
                 };
                 var host = fixture.Host;
                 tracker = new RunStatusTracker(

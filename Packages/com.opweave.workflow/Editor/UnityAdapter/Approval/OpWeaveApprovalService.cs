@@ -298,9 +298,44 @@ namespace OpWeave.UnityAdapter
             {
                 throw new ArgumentNullException(nameof(settings));
             }
+            ArmAwaiting(runId, _clock.UtcNow, settings.ApprovalTimeoutMinutes);
+        }
+
+        /// <summary>
+        /// The recovery-time counterpart of <see cref="NotifyAwaiting"/> —
+        /// an adopted AwaitingApproval Run whose expiry bookkeeping died
+        /// with the previous domain. The deadline is re-armed from durable
+        /// evidence and never restarted at "now":
+        /// <paramref name="awaitingSince"/> is the journaled accept instant
+        /// (the <c>run_accepted</c> record's <c>ts</c>, read back through
+        /// <see cref="RunSnapshot.CreatedAt"/>) and
+        /// <paramref name="timeoutMinutes"/> the
+        /// <c>approvalTimeoutMinutes</c> of the settings snapshot the
+        /// re-attachment bound to the Run — the same authority the resumed
+        /// Run's §G1 checks read. A wait already past its original deadline
+        /// expires on the next <see cref="SweepExpired"/> through the same
+        /// OW-PERM-003 rejection path a live expiry takes, exactly once,
+        /// however often a reload re-arms it.
+        /// </summary>
+        /// <exception cref="ArgumentNullException"><paramref name="runId"/> is null.</exception>
+        internal void RearmAwaiting(
+            string runId, DateTimeOffset awaitingSince, long timeoutMinutes)
+        {
+            if (runId is null)
+            {
+                throw new ArgumentNullException(nameof(runId));
+            }
+            ArmAwaiting(runId, awaitingSince, timeoutMinutes);
+        }
+
+        // The shared arm-and-notify: record the pending entry, then raise
+        // ApprovalPending with the decision detail (null — the Run stopped
+        // awaiting — means nothing to show).
+        private void ArmAwaiting(
+            string runId, DateTimeOffset awaitingSince, long timeoutMinutes)
+        {
             RemovePending(runId);
-            _pending.Add(new PendingApproval(
-                runId, _clock.UtcNow, settings.ApprovalTimeoutMinutes));
+            _pending.Add(new PendingApproval(runId, awaitingSince, timeoutMinutes));
             var detail = DetailOf(runId);
             if (detail is null)
             {

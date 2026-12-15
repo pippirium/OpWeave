@@ -228,6 +228,20 @@ namespace OpWeave.Core.Tests
             File.WriteAllText(JournalPath(runId), content, s_utf8);
         }
 
+        // Rewrites plan.json with a deliberately malformed persisted
+        // environment member, recomputing planHash and the RunAccepted digest
+        // so the test exercises environment shape validation rather than a
+        // generic hash or digest mismatch.
+        private void RewritePlanEnvironment(string runId, Action<JObject> mutate)
+        {
+            var plan = ParseObject(File.ReadAllText(PlanPath(runId), s_utf8));
+            var hashInput = (JObject)plan["planHashInput"]!;
+            mutate(hashInput);
+            plan["planHash"] = CanonicalJson.Sha256(hashInput);
+            File.WriteAllText(PlanPath(runId), CanonicalJson.Serialize(plan), s_utf8);
+            SetRunAcceptedDigest(runId, PlanFileDigest(runId));
+        }
+
         // Rewrites the RunAccepted line with a different planFileDigest so
         // the digest check passes while a chosen later check fails.
         private void SetRunAcceptedDigest(string runId, string digest)
@@ -403,7 +417,7 @@ namespace OpWeave.Core.Tests
             A(JournalRecordType.RunStarted, "{\"reason\":\"start\"}");
             A(JournalRecordType.StepStarted, "{\"snapshot\":{}}", step: 0, attempt: 1);
             A(JournalRecordType.StepWaiting,
-                "{\"resumeToken\":{\"ticket\":7},\"waitingFor\":\"poll\",\"deadline\":null}",
+                "{\"resumeToken\":{\"ticket\":7},\"waitingFor\":\"poll\",\"deadline\":\"2026-11-08T00:00:30.000Z\"}",
                 step: 0);
             A(JournalRecordType.StepProgress, "{\"message\":\"half\",\"percent\":50}", step: 0);
             A(JournalRecordType.StepSucceeded,
@@ -761,6 +775,34 @@ namespace OpWeave.Core.Tests
             WriteJournal(runId, lines);
 
             AssertNeedsReview(store.Load(runId));
+        }
+
+        [Test]
+        public void MissingPersistedEnvironmentIdentifiersIsStore002NeedsReview()
+        {
+            var runId = Identifiers.NewRunId();
+            var store = Store();
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+            RewritePlanEnvironment(runId,
+                hashInput => hashInput.Remove("environmentIdentifiers"));
+
+            AssertNeedsReview(store.Load(runId));
+        }
+
+        [Test]
+        public void WrongTypePersistedEnvironmentIdentifierIsStore002NeedsReview()
+        {
+            var runId = Identifiers.NewRunId();
+            var store = Store();
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+            RewritePlanEnvironment(runId,
+                hashInput => ((JObject)hashInput["environmentIdentifiers"]!)["unityVersion"] = 7);
+
+            var result = store.Load(runId);
+
+            AssertNeedsReview(result);
+            Assert.IsFalse(result.Diagnostics.Any(d => d.Code == "OW-RUN-015"),
+                "malformed persisted environment data is Plan corruption, not a mismatch");
         }
 
         [Test]
@@ -1319,7 +1361,7 @@ namespace OpWeave.Core.Tests
                 Durability.Flushed).Ok);
             Assert.IsTrue(store.Append(runId,
                 Record(6, JournalRecordType.StepWaiting,
-                    "{\"resumeToken\":{\"poll\":3}}", step: 1),
+                    "{\"resumeToken\":{\"poll\":3},\"waitingFor\":\"poll\",\"deadline\":\"2026-11-08T00:00:30.000Z\"}", step: 1),
                 Durability.Flushed).Ok);
             Assert.IsTrue(store.Append(runId,
                 Record(7, JournalRecordType.ResourceAcquired,
@@ -1347,6 +1389,46 @@ namespace OpWeave.Core.Tests
             Assert.AreEqual(8, snapshot.LastSeq);
             Assert.IsNotNull(snapshot.CreatedAt);
             Assert.AreEqual(Ts, snapshot.UpdatedAt);
+        }
+
+        // SPEC §F2 (2026-12-07): resumeToken, waitingFor and deadline are
+        // required on StepWaiting. A complete final record with one missing,
+        // null or mistyped is never the droppable torn-write tail: the fold
+        // fails closed to OW-STORE-002/NeedsReview instead of reconstructing a
+        // clean Waiting step.
+        [Test]
+        [TestCase("{}")]
+        [TestCase("{\"waitingFor\":\"poll\",\"deadline\":\"2026-11-08T00:00:30.000Z\"}")]
+        [TestCase("{\"resumeToken\":null,\"waitingFor\":\"poll\",\"deadline\":\"2026-11-08T00:00:30.000Z\"}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"deadline\":\"2026-11-08T00:00:30.000Z\"}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"waitingFor\":null,\"deadline\":\"2026-11-08T00:00:30.000Z\"}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"waitingFor\":7,\"deadline\":\"2026-11-08T00:00:30.000Z\"}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"waitingFor\":\"poll\"}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"waitingFor\":\"poll\",\"deadline\":null}")]
+        [TestCase("{\"resumeToken\":{\"poll\":3},\"waitingFor\":\"poll\",\"deadline\":7}")]
+        public void StepWaitingWithInvalidRequiredMemberIsNeedsReviewEvenOnLastLine(string data)
+        {
+            var runId = Identifiers.NewRunId();
+            var store = Store();
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(2, JournalRecordType.RunStarted, "{}"), Durability.Flushed).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(3, JournalRecordType.StepStarted, "{}", step: 0, attempt: 1),
+                Durability.Flushed).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(4, JournalRecordType.StepWaiting, data, step: 0),
+                Durability.Flushed).Ok);
+
+            var result = store.Load(runId);
+
+            AssertNeedsReview(result);
+            Assert.AreNotEqual(RunState.Succeeded, result.Value!.State);
+            Assert.AreNotEqual(RunState.Failed, result.Value!.State);
+            Assert.AreNotEqual(StepState.Waiting, result.Value!.Steps[0].State,
+                "the invalid final record is never read as a clean Waiting snapshot");
+            Assert.AreEqual(4, result.Value!.LastSeq,
+                "the complete final envelope is not dropped as a torn write");
         }
 
         // SPEC §F5 grants a step's Completed verdict to "the same step's Run

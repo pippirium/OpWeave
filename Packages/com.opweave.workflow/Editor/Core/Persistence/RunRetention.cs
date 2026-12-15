@@ -14,13 +14,22 @@ namespace OpWeave.Core.Persistence
     /// </summary>
     /// <remarks>
     /// <para>
-    /// "Finished" is exactly the terminal set —
+    /// "Finished" is the journal truth of SPEC §F8: the terminal
+    /// <c>run_finished</c> record folded (<see cref="RunSnapshot.Ended"/>)
+    /// AND the folded state terminal —
     /// <see cref="RunState.Succeeded"/>, <see cref="RunState.Failed"/> and
     /// <see cref="RunState.Cancelled"/>. SPEC §F8 forbids deleting an
-    /// unfinished or NeedsReview Run, so the candidate selection never sees
-    /// them: the journal-derived <see cref="IRunStore.List"/> truth already
-    /// classifies a damaged Run NeedsReview, which keeps it out of the
-    /// terminal query (a corrupt Run can never be deleted by retention).
+    /// unfinished or NeedsReview Run, so the candidate selection never
+    /// sees them: the journal-derived <see cref="IRunStore.List"/> truth
+    /// already classifies a damaged Run NeedsReview, which keeps it out
+    /// of the terminal pre-filter (a corrupt Run can never be deleted by
+    /// retention), while a crash between a cancelling decision record
+    /// and <c>run_finished</c> leaves a terminal fold without the end
+    /// marker — the pre-filter still lists it, so each listed Run's
+    /// <see cref="RunSnapshot.Ended"/> is read through
+    /// <see cref="IRunStore.Load"/> and an unended Run drops out of the
+    /// finished set entirely: never a candidate, never counted against
+    /// either bound.
     /// </para>
     /// <para>
     /// "Newest" is the most recently finished: index entries sort by
@@ -52,10 +61,13 @@ namespace OpWeave.Core.Persistence
     /// </remarks>
     public sealed class RunRetention
     {
-        // The terminal Run states of SPEC §E1 that SPEC §F8 calls "終了した
-        // Run". NeedsReview is deliberately absent — it is never a
-        // retention candidate.
-        private static readonly RunState[] s_finishedStates =
+        // The terminal Run states of SPEC §E1 — only the List
+        // pre-filter of the §F8 pass: terminal state alone does not make
+        // a Run finished (a crash between a cancelling decision record
+        // and run_finished folds Cancelled without the end marker, so
+        // IsFinished decides per listed Run). NeedsReview is
+        // deliberately absent — it is never a retention candidate.
+        private static readonly RunState[] s_terminalStates =
         {
             RunState.Succeeded, RunState.Failed, RunState.Cancelled,
         };
@@ -103,12 +115,38 @@ namespace OpWeave.Core.Persistence
             {
                 throw new ArgumentNullException(nameof(limits));
             }
-            var listed = _store.List(new RunQuery(s_finishedStates));
+            var listed = _store.List(new RunQuery(s_terminalStates));
             if (!listed.Ok || listed.Value is null)
             {
                 return Result<RunRetentionOutcome>.Failure(listed.Diagnostics);
             }
-            var finished = new List<RunIndexEntry>(listed.Value);
+            var diagnostics = new List<Diagnostic>();
+            // The terminal query is a pre-filter only: SPEC §F8's
+            // finished predicate is the journal truth — the terminal
+            // run_finished record folded (RunSnapshot.Ended) AND a
+            // terminal folded state. RunIndexEntry carries no end
+            // marker, so each listed Run is read back through Load; an
+            // unended Run — a cancelling decision record without the
+            // terminal one — drops out of the finished set entirely:
+            // never a candidate, never counted against either bound. A
+            // Run whose Load fails is kept and its diagnostic surfaced,
+            // like the measurement failures below.
+            var finished = new List<RunIndexEntry>(listed.Value.Count);
+            foreach (var entry in listed.Value)
+            {
+                var loaded = _store.Load(entry.RunId);
+                if (loaded.Ok && loaded.Value is { } snapshot)
+                {
+                    if (IsFinished(snapshot))
+                    {
+                        finished.Add(entry);
+                    }
+                }
+                else
+                {
+                    diagnostics.AddRange(loaded.Diagnostics);
+                }
+            }
             // Newest finished first: updatedAt (the last state change, i.e.
             // the finish) Ordinal-descending, runId ULID descending as the
             // deterministic tie-break.
@@ -116,7 +154,6 @@ namespace OpWeave.Core.Persistence
 
             var maxRuns = Math.Max(0, limits.MaxFinishedRuns);
             var maxBytes = Math.Max(0, limits.MaxFinishedBytes);
-            var diagnostics = new List<Diagnostic>();
             var retained = new List<string>();
             var candidates = new List<RunIndexEntry>();
             // Every finished Run is measured once, newest first, before
@@ -191,6 +228,19 @@ namespace OpWeave.Core.Persistence
                     ReadOnlyCollections.CopyList(deleted)),
                 diagnostics);
         }
+
+        // SPEC §F8's finished predicate — the same one the
+        // FileRunStore.Delete guard applies: the journal folded the
+        // terminal run_finished record (RunSnapshot.Ended) AND the
+        // folded state is terminal. A crash between a cancelling
+        // decision record (approval_rejected, review_resolved{abort})
+        // and run_finished leaves a terminal fold without the end
+        // marker — an unfinished Run, never deletable.
+        private static bool IsFinished(RunSnapshot snapshot) =>
+            snapshot.Ended &&
+            (snapshot.State == RunState.Succeeded ||
+             snapshot.State == RunState.Failed ||
+             snapshot.State == RunState.Cancelled);
 
         // The Run's persisted size and whether the provider could measure
         // it. A failed measurement is relayed unchanged and the Run counts

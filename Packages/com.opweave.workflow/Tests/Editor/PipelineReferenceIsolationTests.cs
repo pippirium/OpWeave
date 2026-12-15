@@ -37,12 +37,16 @@ namespace OpWeave.UnityAdapter.Tests
             "OpWeave.AgentApi",
             "OpWeave.Viewer",
             "OpWeave.Testing",
+            "OpWeave.DocumentServices",
             "OpWeave.Core.Tests",
             "OpWeave.UnityAdapter.Tests",
+            "OpWeave.DocumentServices.Tests",
         };
 
         // Inspected whenever compiled; all may legitimately be absent:
-        // OpWeave.GraphToolkit needs Unity 6000.5 (SPEC §0.5),
+        // OpWeave.GraphToolkit needs Unity 6000.5 (SPEC §0.5), and
+        // OpWeave.LegacyEditor / OpWeave.LegacyEditor.Tests conversely
+        // compile only below 6000.5 (SPEC §0.5, §H9);
         // OpWeave.Pipeline.Tests additionally needs com.unity.pipeline
         // (SPEC §H2 item 1), and OpWeave.Custom / OpWeave.Custom.Tests are the
         // user's custom-Operation assemblies (SPEC §M.2), which a project may
@@ -51,6 +55,8 @@ namespace OpWeave.UnityAdapter.Tests
         private static readonly string[] ConditionalAssemblies =
         {
             "OpWeave.GraphToolkit",
+            "OpWeave.LegacyEditor",
+            "OpWeave.LegacyEditor.Tests",
             "OpWeave.Pipeline.Tests",
             "OpWeave.Custom",
             "OpWeave.Custom.Tests",

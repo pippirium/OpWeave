@@ -207,6 +207,7 @@ namespace OpWeave.Core.Tests
                 new FakeRequirements(),
                 _ => new UndoScope(),
                 () => false,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment,
                 monotonicTimerFactory: null,
                 releaseResource: (_, resource) =>
                 {

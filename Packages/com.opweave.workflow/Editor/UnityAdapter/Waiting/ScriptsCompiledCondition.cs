@@ -91,6 +91,7 @@ namespace OpWeave.UnityAdapter
         private const string CompileCountField = "compileCount";
         private const string SawCompilingField = "sawCompiling";
         private const string ErrorsField = "errors";
+        private const string EditorSessionIdField = "editorSessionId";
 
         private readonly Func<bool> _isCompiling;
         private readonly Func<bool> _isUpdating;
@@ -98,6 +99,7 @@ namespace OpWeave.UnityAdapter
         private readonly Func<int> _reloadCount;
         private readonly Func<int> _compileFinishedCount;
         private readonly Func<IReadOnlyList<string>> _recentCompileErrors;
+        private readonly Func<string> _editorSessionId;
 
         /// <summary>Creates the condition over the live Editor state.</summary>
         public ScriptsCompiledCondition()
@@ -107,7 +109,8 @@ namespace OpWeave.UnityAdapter
                 static () => EditorUtility.scriptCompilationFailed,
                 static () => DomainReloadCounter.Current,
                 static () => CompileErrorCapture.FinishedCount,
-                static () => CompileErrorCapture.RecentErrors)
+                static () => CompileErrorCapture.RecentErrors,
+                static () => EditorSessionId.GetOrCreate())
         {
         }
 
@@ -124,7 +127,8 @@ namespace OpWeave.UnityAdapter
             Func<bool> scriptCompilationFailed,
             Func<int> reloadCount,
             Func<int> compileFinishedCount,
-            Func<IReadOnlyList<string>> recentCompileErrors)
+            Func<IReadOnlyList<string>> recentCompileErrors,
+            Func<string>? editorSessionId = null)
         {
             _isCompiling =
                 isCompiling ?? throw new ArgumentNullException(nameof(isCompiling));
@@ -141,6 +145,7 @@ namespace OpWeave.UnityAdapter
             _recentCompileErrors =
                 recentCompileErrors ??
                 throw new ArgumentNullException(nameof(recentCompileErrors));
+            _editorSessionId = editorSessionId ?? (() => EditorSessionId.GetOrCreate());
         }
 
         /// <inheritdoc/>
@@ -161,19 +166,41 @@ namespace OpWeave.UnityAdapter
             // (or Editor session) the reload/restart dropped, so the open
             // window is re-armed here — a compile error the resumed wait
             // still reports keeps the same immediate journal flush.
-            CompileErrorCapture.ResumeWait();
-            var errors = CollectErrors(state);
+            var sameEditorProcess = IsSameEditorProcess(state);
+            if (sameEditorProcess)
+            {
+                CompileErrorCapture.ResumeWait();
+            }
+            var errors = sameEditorProcess
+                ? CollectErrors(state)
+                : new List<string>(state.Errors);
 
             // While the Editor is compiling or updating nothing is judged:
             // the flag cannot settle under the compile it reports, so the
             // check only records that it saw the Editor compiling — which
             // is itself the completion signal once the Editor is idle.
             var compiling = _isCompiling();
-            var sawCompiling = state.SawCompiling || compiling;
+            var sawCompiling = state.SawCompiling ||
+                (sameEditorProcess && compiling);
             if (compiling || _isUpdating())
             {
                 return WaitStatus.Pending(WriteToken(
-                    state.ReloadCount, state.CompileCount, sawCompiling, errors));
+                    state.ReloadCount, state.CompileCount, sawCompiling, errors,
+                    state.EditorSessionId));
+            }
+
+            // The 2026-12-09 positive-proof contract: completion signals
+            // are process-local counters/edges. A persisted token written by
+            // another Editor process has no positive completion proof in
+            // this process, even when it carries sawCompiling=true or the
+            // successor is idle. It remains bounded-pending until the step
+            // deadline turns the uncertainty into OW-RUN-004-caused
+            // NeedsReview; it never succeeds, fails, or re-executes here.
+            if (!sameEditorProcess)
+            {
+                return WaitStatus.Pending(WriteToken(
+                    state.ReloadCount, state.CompileCount, state.SawCompiling,
+                    errors, state.EditorSessionId));
             }
 
             if (_scriptCompilationFailed())
@@ -194,7 +221,8 @@ namespace OpWeave.UnityAdapter
                 return WaitStatus.Done();
             }
             return WaitStatus.Pending(WriteToken(
-                state.ReloadCount, state.CompileCount, sawCompiling, errors));
+                state.ReloadCount, state.CompileCount, sawCompiling, errors,
+                state.EditorSessionId));
         }
 
         /// <summary>
@@ -217,9 +245,15 @@ namespace OpWeave.UnityAdapter
         public static JsonValue InitialToken()
         {
             CompileErrorCapture.BeginStep();
+            // The §G4 causality record: opened before the compilation is
+            // requested, so the busy period the request starts is
+            // attributable from its first edge — the same arm a custom
+            // Operation gets from the public lifecycle.
+            BusyAttribution.Begin(BusyAttribution.Kind.ScriptCompile);
             return WriteToken(
                 DomainReloadCounter.Current, CompileErrorCapture.FinishedCount,
-                sawCompiling: false, Array.Empty<string>());
+                sawCompiling: false, Array.Empty<string>(),
+                EditorSessionId.GetOrCreate());
         }
 
         /// <summary>
@@ -240,10 +274,31 @@ namespace OpWeave.UnityAdapter
         /// (simulated) domain. Unlike <see cref="InitialToken()"/> it
         /// touches no live state: no capture window is armed.
         /// </summary>
-        internal static JsonValue InitialToken(int reloadCount, int compileCount) =>
+        internal static JsonValue InitialToken(
+            int reloadCount, int compileCount, string? editorSessionId = null) =>
             WriteToken(
                 reloadCount, compileCount,
-                sawCompiling: false, Array.Empty<string>());
+                sawCompiling: false, Array.Empty<string>(), editorSessionId);
+
+        /// <summary>
+        /// True when the token carries no usable same-Editor-process proof
+        /// for this condition instance. The timeout path uses this to choose
+        /// the amended positive-proof NeedsReview outcome; malformed tokens
+        /// still throw through <see cref="Check"/> as caller bugs.
+        /// </summary>
+        internal bool IsForeignEditorProcessToken(JsonValue token)
+        {
+            if (token is null)
+            {
+                throw new ArgumentNullException(nameof(token));
+            }
+            return !IsSameEditorProcess(TokenState.Read(token));
+        }
+
+        private bool IsSameEditorProcess(TokenState state) =>
+            !string.IsNullOrEmpty(state.EditorSessionId) &&
+            string.Equals(
+                state.EditorSessionId, _editorSessionId(), StringComparison.Ordinal);
 
         // The drain of the step's compile errors into the token: the
         // capture's recent entries that are not already there join the
@@ -268,14 +323,21 @@ namespace OpWeave.UnityAdapter
 
         private static JsonValue WriteToken(
             int reloadCount, int compileCount, bool sawCompiling,
-            IReadOnlyList<string> errors) =>
-            JsonValue.From(new JObject
+            IReadOnlyList<string> errors, string? editorSessionId)
+        {
+            var obj = new JObject
             {
                 [ReloadCountField] = reloadCount,
                 [CompileCountField] = compileCount,
                 [SawCompilingField] = sawCompiling,
                 [ErrorsField] = new JArray(errors),
-            });
+            };
+            if (!string.IsNullOrEmpty(editorSessionId))
+            {
+                obj[EditorSessionIdField] = editorSessionId;
+            }
+            return JsonValue.From(obj);
+        }
 
         // The OW-RUN-009 verdict with the step's compile errors attached
         // (SPEC §G4 "エラー一覧を添付"). The message stays the fixed
@@ -294,6 +356,7 @@ namespace OpWeave.UnityAdapter
             internal int ReloadCount;
             internal int CompileCount;
             internal bool SawCompiling;
+            internal string? EditorSessionId;
             internal List<string> Errors = new List<string>(0);
 
             // Reads the whole wait state out of the resume token. The two
@@ -317,6 +380,10 @@ namespace OpWeave.UnityAdapter
                 if (obj[SawCompilingField] is JValue { Type: JTokenType.Boolean } saw)
                 {
                     state.SawCompiling = (bool)saw.Value!;
+                }
+                if (obj[EditorSessionIdField] is JValue { Type: JTokenType.String } session)
+                {
+                    state.EditorSessionId = (string?)session.Value;
                 }
                 if (obj[ErrorsField] is JArray stored)
                 {

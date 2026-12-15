@@ -234,6 +234,12 @@ namespace OpWeave.Operations
                 return StepResult.Failed(TemplateUnreadable());
             }
 
+            // The §G4 causality record: the .cs write provably induces a
+            // script compile, so the window is registered before the file
+            // is written — it outlives this Immediate step and closes when
+            // the induced compile cycle is observed complete
+            // (BusyAttribution), or when the step/Run ends first.
+            BusyAttribution.Begin(BusyAttribution.Kind.ScriptWrite, new[] { plan.TargetPath });
             File.WriteAllText(physical, content, ScriptTemplates.Encoding);
             AssetDatabase.ImportAsset(plan.TargetPath, ImportAssetOptions.ForceSynchronousImport);
             var script = AssetDatabase.LoadAssetAtPath<MonoScript>(plan.TargetPath);
@@ -323,6 +329,15 @@ namespace OpWeave.Operations
             var metaExists = physical is not null && File.Exists(physical + ".meta");
             if (!fileExists && !dirExists && !metaExists && guid.Length == 0)
             {
+                // A snapshot cannot claim a pre-existing artifact that is
+                // now gone: that state proves no verdict (§F5's
+                // inconsistent-evidence rule — the same guard
+                // unity.script.create and the prefab.create_* rows carry).
+                if (pathExisted)
+                {
+                    return Unknown(
+                        "The snapshot recorded an existing artifact at the path, which is now gone.");
+                }
                 // Nothing occupies the target: the step provably did not apply
                 // and re-execution can only create, never duplicate.
                 return new ReconcileResult.NotApplied();
