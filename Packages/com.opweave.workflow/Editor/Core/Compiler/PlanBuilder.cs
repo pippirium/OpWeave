@@ -508,12 +508,6 @@ namespace OpWeave.Core.Compiler
             RegistrySnapshot snapshot,
             FingerprintSet fingerprints)
         {
-            var defines = new JArray();
-            foreach (var define in environment.ScriptingDefineSymbols)
-            {
-                defines.Add(define);
-            }
-
             return JsonValue.From(new JObject
             {
                 ["canonicalJsonVersion"] = canonicalJsonVersion,
@@ -529,15 +523,7 @@ namespace OpWeave.Core.Compiler
                 ["usedOperationFingerprints"] = fingerprints.Operations,
                 ["usedTypeFingerprints"] = fingerprints.Types,
                 ["usedCodecFingerprints"] = fingerprints.Codecs,
-                ["environmentIdentifiers"] = new JObject
-                {
-                    ["unityVersion"] = environment.UnityVersion,
-                    ["editorOS"] = environment.EditorOS,
-                    ["activeBuildTarget"] = environment.ActiveBuildTarget,
-                    ["scriptingBackend"] = environment.ScriptingBackend,
-                    ["apiCompatibilityLevel"] = environment.ApiCompatibilityLevel,
-                    ["scriptingDefineSymbols"] = defines,
-                },
+                ["environmentIdentifiers"] = environment.ToPlanHashInputObject(),
             });
         }
 

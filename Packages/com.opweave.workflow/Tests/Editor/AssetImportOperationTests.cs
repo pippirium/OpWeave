@@ -249,6 +249,100 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
+        // T-W2.7-08 / SPEC §F6: the Waiting-time fold must not hang a
+        // sibling's error on the wait — an import error that names a path
+        // merely extending the step's path by a name or separator
+        // character (a .bak sibling, a numeric extension, a child) is a
+        // different asset's evidence and is never attached, while the
+        // step's own delimited error still is.
+        [Test]
+        public void Execute_DoesNotFoldSiblingPrefixErrorsIntoTheToken()
+        {
+            ImportErrorCapture.Clear();
+            try
+            {
+                var op = new ImportAssetOperation(
+                    path =>
+                    {
+                        ImportErrorCapture.OnLogMessage(
+                            "Asset import failed for '" + path + ".bak' - sibling",
+                            LogType.Error);
+                        ImportErrorCapture.OnLogMessage(
+                            "Asset import failed for '" + path + "2' - sibling",
+                            LogType.Error);
+                        ImportErrorCapture.OnLogMessage(
+                            "Asset import failed for '" + path + "' - own error",
+                            LogType.Error);
+                    },
+                    _ => true, _ => null, NeverFinishes.Instance);
+
+                var result = op.Execute(Context(TextPath));
+
+                Assert.That(result.Kind, Is.EqualTo(StepResultKind.Waiting),
+                    () => Describe(result));
+                var folded = (JArray)result.ResumeToken!.ToToken()["errors"]!;
+                Assert.That(folded, Has.Count.EqualTo(1));
+                Assert.That((string?)folded[0], Does.Contain("own error"));
+            }
+            finally
+            {
+                ImportErrorCapture.Clear();
+            }
+        }
+
+        // The negative half at the Poll boundary — the step's §G4
+        // condition drains the live capture with the same strict
+        // containment, so a sibling-path error reported while the wait is
+        // open never reaches the token or the OW-UNITY-008 hint, and the
+        // verdict still fails closed.
+        [Test]
+        public void Poll_SiblingPrefixError_IsNotAttachedToTheVerdict()
+        {
+            ImportErrorCapture.Clear();
+            try
+            {
+                var condition = new AssetImportedCondition(
+                    () => false, _ => null,
+                    () => ImportErrorCapture.RecentErrors);
+                var op = new ImportAssetOperation(
+                    _ => { }, _ => true, _ => null, condition);
+
+                var result = op.Execute(Context(TextPath));
+                Assert.That(result.Kind, Is.EqualTo(StepResultKind.Waiting),
+                    () => Describe(result));
+                var token = result.ResumeToken!;
+
+                ImportErrorCapture.OnLogMessage(
+                    "Asset import failed for '" + TextPath + ".bak' - sibling",
+                    LogType.Error);
+
+                result = op.Poll(Context(TextPath, resumeToken: token));
+                Assert.That(result.Kind, Is.EqualTo(StepResultKind.Waiting),
+                    () => Describe(result));
+                var folded = (JArray)result.ResumeToken!.ToToken()["errors"]!;
+                Assert.That(folded, Is.Empty,
+                    "a sibling-prefix error is not the step's evidence");
+
+                for (var i = 1;
+                    i < AssetImportedCondition.MaxConsecutiveNulls;
+                    i++)
+                {
+                    result = op.Poll(
+                        Context(TextPath, resumeToken: result.ResumeToken!));
+                }
+                Assert.That(result.Kind, Is.EqualTo(StepResultKind.Failed),
+                    () => Describe(result));
+                Assert.That(result.Error!.Code,
+                    Is.EqualTo(ErrorCodes.OW_UNITY_008));
+                Assert.That(result.Error.Hint, Does.Not.Contain("sibling"),
+                    "the unrelated sibling error is never attached");
+            }
+            finally
+            {
+                ImportErrorCapture.Clear();
+            }
+        }
+
         // SPEC §G4 "ステップ中のインポートエラーを添付" across a domain
         // reload: an error the import logs only after Execute returned the
         // initial resume token is persisted to SessionState as it is

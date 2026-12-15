@@ -115,7 +115,9 @@ namespace OpWeave.Core.Model
                     node.Version,
                     new ReadOnlyDictionary<string, JsonValue>(parameters),
                     node.Label,
-                    node.Policy));
+                    node.Policy,
+                    EffectivePresence(node.Parameters, node.ParametersPresence),
+                    EffectivePresence(node.Label, node.LabelPresence)));
             }
 
             var extensions = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
@@ -140,7 +142,18 @@ namespace OpWeave.Core.Model
                 CopyOrEmpty(data.DataEdges),
                 CopyOrEmpty(data.InputBindings),
                 data.Layout is null ? null : CopyLayout(data.Layout),
-                new ReadOnlyDictionary<string, JsonValue>(extensions));
+                new ReadOnlyDictionary<string, JsonValue>(extensions))
+            {
+                TitlePresence = EffectivePresence(data.Title, data.TitlePresence),
+                DescriptionPresence = EffectivePresence(data.Description, data.DescriptionPresence),
+                TagsPresence = EffectivePresence(data.Tags, data.TagsPresence),
+                InputsPresence = EffectivePresence(data.Inputs, data.InputsPresence),
+                OutputsPresence = EffectivePresence(data.Outputs, data.OutputsPresence),
+                DataEdgesPresence = EffectivePresence(data.DataEdges, data.DataEdgesPresence),
+                InputBindingsPresence =
+                    EffectivePresence(data.InputBindings, data.InputBindingsPresence),
+                LayoutPresence = EffectivePresence(data.Layout, data.LayoutPresence),
+            };
             return Result<WorkflowDocument>.Success(document);
         }
 
@@ -159,6 +172,20 @@ namespace OpWeave.Core.Model
 
         /// <summary>The <c>x-*</c> extension properties, kept verbatim (SPEC §A2).</summary>
         public IReadOnlyDictionary<string, JsonValue> Extensions { get; }
+
+        // SPEC §A2 member presence (OD-08): the normalized lexical state of each
+        // P2 optional member — absent, explicit JSON null or present (an empty
+        // [] or {} counts as present). Presence is persistence fidelity only:
+        // the §A4 canonical form and WorkflowHash normalize execution-equivalent
+        // states to identical bytes, and equality below is still canonical.
+        internal MemberPresence TitlePresence { get; init; }
+        internal MemberPresence DescriptionPresence { get; init; }
+        internal MemberPresence TagsPresence { get; init; }
+        internal MemberPresence InputsPresence { get; init; }
+        internal MemberPresence OutputsPresence { get; init; }
+        internal MemberPresence DataEdgesPresence { get; init; }
+        internal MemberPresence InputBindingsPresence { get; init; }
+        internal MemberPresence LayoutPresence { get; init; }
 
         /// <summary>
         /// The §A4 canonical form of this document: layout, title, description, tags
@@ -436,6 +463,17 @@ namespace OpWeave.Core.Model
                 }
             }
         }
+
+        // The normalized P2 presence state (SPEC §A2, OD-08): a non-null member
+        // value is always Present — including an empty collection or empty
+        // string — and for a null value the explicit-null marker separates the
+        // JSON literal null the serializer recorded from a member that was
+        // never written. A Present marker with a null value is not a state the
+        // document can carry, so it normalizes to Absent.
+        private static MemberPresence EffectivePresence(object? value, MemberPresence presence) =>
+            value is not null
+                ? MemberPresence.Present
+                : presence == MemberPresence.Null ? MemberPresence.Null : MemberPresence.Absent;
 
         private static IReadOnlyList<T> CopyOrEmpty<T>(IEnumerable<T>? source) =>
             source is null

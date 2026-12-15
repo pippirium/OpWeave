@@ -178,6 +178,91 @@ namespace OpWeave.Core.Tests
             Assert.IsNull(node.Policy);
         }
 
+        // ── SPEC §A2 member presence (OD-08): the normalized model tri-state ──
+
+        // Create normalizes each P2 marker (SPEC §A2, OD-08): a non-null member
+        // value is always Present, a null value is Null only with the
+        // explicit-null marker the serializer records, and a Present marker on
+        // a null value — not a state the document can carry — normalizes back
+        // to Absent.
+        [Test]
+        public void PresenceMarkersNormalizeToTheModelTriState()
+        {
+            var data = MinimalData();
+            data.TitlePresence = MemberPresence.Null;
+            data.TagsPresence = MemberPresence.Null;
+            data.LayoutPresence = MemberPresence.Present;
+            data.Nodes![0].LabelPresence = MemberPresence.Null;
+            data.Nodes[0].ParametersPresence = MemberPresence.Null;
+            var document = MustCreate(data);
+
+            Assert.AreEqual(MemberPresence.Null, document.TitlePresence);
+            Assert.AreEqual(MemberPresence.Null, document.TagsPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.LayoutPresence,
+                "a Present marker on a null value normalizes to Absent");
+            Assert.AreEqual(MemberPresence.Absent, document.DescriptionPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.InputsPresence);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].LabelPresence);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].ParametersPresence);
+
+            var withEmpty = MinimalData();
+            withEmpty.Tags = new List<string>();
+            withEmpty.TagsPresence = MemberPresence.Null;
+            var emptyTags = MustCreate(withEmpty);
+            Assert.AreEqual(MemberPresence.Present, emptyTags.TagsPresence,
+                "a non-null member value is always Present, even an empty one");
+            Assert.AreEqual(0, emptyTags.Tags.Count);
+        }
+
+        // Programmatic callers keep the two-state convention: a null member
+        // with no marker is absent; only the serializer produces the Null
+        // marker — which is what keeps a programmatic empty collection
+        // writable as explicit empty.
+        [Test]
+        public void ProgrammaticNullMembersAreAbsentByDefault()
+        {
+            var document = MustCreate(MinimalData());
+
+            Assert.AreEqual(MemberPresence.Absent, document.TitlePresence);
+            Assert.AreEqual(MemberPresence.Absent, document.DescriptionPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.TagsPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.InputsPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.OutputsPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.DataEdgesPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.InputBindingsPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.LayoutPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.Nodes[0].ParametersPresence);
+            Assert.AreEqual(MemberPresence.Absent, document.Nodes[0].LabelPresence);
+        }
+
+        // Presence-aware equality is the documented fidelity choice (OD-08 §5):
+        // the record-carried members — WorkflowInput/WorkflowOutput
+        // descriptions and NodePolicy scalars — compare their explicit-null
+        // markers, so an explicit-null state differs from an absent one, while
+        // WorkflowDocument equality stays canonical (execution identity).
+        [Test]
+        public void RecordMembersComparePresenceAware()
+        {
+            var explicitNull = new WorkflowInput("i", "core.Json", false)
+            {
+                DescriptionPresence = MemberPresence.Null,
+            };
+            var absent = new WorkflowInput("i", "core.Json", false);
+            Assert.AreNotEqual(explicitNull, absent);
+            Assert.AreNotEqual(
+                new WorkflowOutput("o", new PortRef("n", "p")),
+                new WorkflowOutput("o", new PortRef("n", "p"))
+                {
+                    DescriptionPresence = MemberPresence.Null,
+                });
+            Assert.AreNotEqual(
+                new NodePolicy(null, null),
+                new NodePolicy(null, null) { TimeoutSecondsPresence = MemberPresence.Null });
+            Assert.AreEqual(
+                new NodePolicy(60, null),
+                new NodePolicy(60, null));
+        }
+
         // SPEC §A1 item 1: ControlEdge.FromPort defaults to "next" (reserved for
         // appendix N); an explicit value is kept as given.
         [Test]

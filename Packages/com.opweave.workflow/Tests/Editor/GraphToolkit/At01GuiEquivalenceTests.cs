@@ -97,6 +97,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
+using FileVersionInfo = System.Diagnostics.FileVersionInfo;
 using Process = System.Diagnostics.Process;
 using ProcessStartInfo = System.Diagnostics.ProcessStartInfo;
 
@@ -1561,13 +1562,34 @@ namespace OpWeave.UnityAdapter.Tests
                 "\nstdout: " + Stdout + "\nstderr: " + Stderr;
         }
 
-        // The `unity` CLI executable: an owner-installed Windows app
-        // alias on PATH (WindowsApps) — resolved explicitly so the
-        // failure names what was searched rather than surfacing as an
-        // opaque Process.Start miss.
+        // The `unity` CLI executable: the owner-installed WindowsApps
+        // app alias is preferred over a general PATH scan, and every
+        // candidate that resolves to a Unity *Editor* binary is
+        // rejected outright — File.Exists("…\unity.exe") matches the
+        // Editor's own Unity.exe case-insensitively inside a Hub
+        // Editor installation directory, and spawning THAT answers
+        // exit 0 with empty streams after doing nothing the call asked
+        // (the w3803-67-r2 failure signature CliTransport records). The
+        // resolution is explicit so a miss names what was searched and
+        // what was refused rather than surfacing as an opaque
+        // Process.Start failure. Mirrors CliTransport.FindUnityCli —
+        // OpWeave.GraphToolkit.Tests cannot reference
+        // OpWeave.Pipeline.Tests, so the resolution is restated here.
+        private static string? s_lastResolvedCli;
+
         private static string FindUnityCli()
         {
             var candidates = new List<string>();
+            var rejected = new List<string>();
+            var localAppData =
+                Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "";
+            var windowsApps = Path.Combine(
+                localAppData, "Microsoft", "WindowsApps");
+            if (localAppData.Length != 0)
+            {
+                candidates.Add(Path.Combine(windowsApps, "unity.exe"));
+                candidates.Add(Path.Combine(windowsApps, "unity"));
+            }
             var path = Environment.GetEnvironmentVariable("PATH");
             if (!string.IsNullOrEmpty(path))
             {
@@ -1580,22 +1602,33 @@ namespace OpWeave.UnityAdapter.Tests
                     }
                 }
             }
-            var localAppData =
-                Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "";
-            var windowsApps = Path.Combine(
-                localAppData, "Microsoft", "WindowsApps");
-            if (localAppData.Length != 0)
-            {
-                candidates.Add(Path.Combine(windowsApps, "unity.exe"));
-            }
             foreach (var candidate in candidates)
             {
                 try
                 {
-                    if (File.Exists(candidate))
+                    if (!File.Exists(candidate))
                     {
-                        return candidate;
+                        continue;
                     }
+                    if (IsUnityEditorBinary(candidate))
+                    {
+                        rejected.Add(candidate);
+                        continue;
+                    }
+                    if (!string.Equals(
+                            candidate, s_lastResolvedCli,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        s_lastResolvedCli = candidate;
+                        UnityEngine.Debug.Log(
+                            "[At01GuiEquivalence] resolved the external " +
+                            "`unity` CLI at " + candidate +
+                            (rejected.Count == 0
+                                ? ""
+                                : " (rejected Editor binaries: " +
+                                    string.Join(" | ", rejected) + ")"));
+                    }
+                    return candidate;
                 }
                 catch (Exception)
                 {
@@ -1603,10 +1636,54 @@ namespace OpWeave.UnityAdapter.Tests
                 }
             }
             Assert.Fail(
-                "the `unity` CLI executable was not found on PATH or " +
-                "under " + windowsApps + " — it is a required part of " +
-                "the local:T-W5.4-03 acceptance environment");
+                "the `unity` CLI executable was not found — searched " +
+                (localAppData.Length != 0 ? windowsApps + " then " : "") +
+                "PATH in order" +
+                (rejected.Count == 0
+                    ? ""
+                    : "; rejected Unity Editor binaries: " +
+                        string.Join(" | ", rejected)) +
+                " — the external CLI (never the Editor's own " +
+                "Unity.exe) is a required part of the " +
+                "local:T-W5.4-03 acceptance environment");
             throw new InvalidOperationException("unreachable");
+        }
+
+        // True when a candidate path is a Unity *Editor* binary, which
+        // is never the external CLI: a file under a Unity Hub managed
+        // install tree (…\Unity\Hub\Editor\<version>\Editor\Unity.exe),
+        // or a file whose version resource names the Editor
+        // (FileDescription "Unity Editor" — the CLI's own binary and
+        // the WindowsApps app-alias shim carry no such marker). The
+        // two checks cover each other's blind spots: the layout test
+        // works when the version resource is unreadable (the app-alias
+        // reparse point reports none), and the resource test catches a
+        // non-Hub Editor install. Mirrors
+        // CliTransport.IsUnityEditorBinary.
+        private static bool IsUnityEditorBinary(string path)
+        {
+            if (path.Replace('/', '\\').IndexOf(
+                    @"\hub\editor\",
+                    StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            try
+            {
+                var description =
+                    FileVersionInfo.GetVersionInfo(path).FileDescription ?? "";
+                if (description.IndexOf(
+                        "editor", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // The version resource is the secondary check — an
+                // unreadable one leaves the path-layout verdict.
+            }
+            return false;
         }
 
         // Spawns `unity` with the global non-interactive/JSON flags plus

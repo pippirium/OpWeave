@@ -1,0 +1,1331 @@
+{
+  "formatVersion": 1,
+  "id": "T-W4.6-15-compile-row-decisions",
+  "title": "Exact unity.script.compile interruption row decisions (test-evidence schema, not product contract)",
+  "operation": "unity.script.compile",
+  "semantics": {
+    "journalDeterminedRule": "A complete durable StepWaiting resumes Poll on the same attempt; a bare durable StepStarted for this Idempotent operation reexecutes as attempt+1; torn trailing bytes are dropped before that judgement.",
+    "machinePowerLoss": "out of scope",
+    "crossProcessPositiveProofRule": "After a real Editor process kill, compile completion can be positive proof only when durable evidence is bound to the exact compile operation and successor process contract. A foreign or missing compile-session token is not positive proof; when neither positive completion nor positive failure evidence arrives by the deadline the step becomes OW-RUN-004 NeedsReview. Rows marked spike-required must prove that terminal behavior rather than treating the boundary as undecided."
+  },
+  "verdictVocabulary": [
+    "reexecute",
+    "adopted",
+    "needs-review",
+    "resume",
+    "refused",
+    "undecided"
+  ],
+  "coverageStatusVocabulary": [
+    "executed",
+    "inferred",
+    "deferred",
+    "unsupported",
+    "blocked-pending-spike",
+    "blocked-pending-spec-gap"
+  ],
+  "controlledVocabularies": {
+    "attribution": {
+      "owned": "the interruption window is proven OpWeave-owned by the applicable attribution evidence",
+      "external": "the busy/mutation cause is proven external to OpWeave",
+      "unknown/degraded": "attribution evidence is absent or degraded within the modeled session",
+      "process-unknown": "the OS process boundary destroyed session-local attribution evidence; no ownership guess is made",
+      "not-applicable-no-mutation": "the row boundary occurs before any mutation/attribution window exists"
+    },
+    "mutationTruth": {
+      "none": "no mutation or compile request occurred",
+      "request-not-escaped": "the compile request is proven not to have escaped the doomed execution",
+      "request-unknown": "whether the compile request escaped cannot be proven",
+      "request-escaped": "the compile request is known/intended to have escaped",
+      "compile-completed": "the exact row arrangement requires compile completion evidence before the boundary",
+      "compile-failed": "the exact row arrangement requires compile failure evidence before the boundary"
+    },
+    "firstRecoveryAction": {
+      "none/queued-start": "no step recovery action; the still-queued Run starts when its gate permits",
+      "execute attempt+1": "the bare StepStarted branch re-enters Execute as the next attempt",
+      "poll same attempt": "the durable StepWaiting branch resumes Poll on the same attempt",
+      "adopt outputs": "reconciliation adopts proven outputs without re-execution",
+      "needs-review": "recovery stops for human review without driving the step",
+      "continue next step": "the durable StepSucceeded branch continues through Transitions",
+      "none/terminal-already-durable": "control-only row: no recovery action exists because the terminal outcome was already durable"
+    },
+    "injectionKind": {
+      "controlled-journal-state": "a controlled exact durable journal state or seam-suite interruption whose ordering is production-plausible",
+      "real-domain-reload": "a real Unity domain reload",
+      "real-process-kill": "a real OS process kill without a timing barrier that changes production ordering",
+      "real-process-kill+controlled-request-barrier": "a real OS process kill while a disclosed controlled request barrier is held",
+      "real-process-kill+controlled-journal-write-barrier": "a real OS process kill while a disclosed pre-forward journal-write barrier is held",
+      "real-process-kill+controlled-post-commit-flush-barrier": "a real OS process kill after the journal write and fsync are forwarded, while the append return path is held",
+      "control-no-kill": "no fault injection; arrangement validity control"
+    },
+    "preKillTailType": {
+      "run_accepted": "the durable tail is run_accepted and no step has started",
+      "step_started": "the durable tail is bare step_started",
+      "step_waiting": "the durable tail is step_waiting",
+      "step_succeeded": "the durable tail is step_succeeded"
+    }
+  },
+  "fieldSemantics": {
+    "productionCausal": "true means the durable ordering represented by the row is production-plausible without a barrier changing production ordering; false means a disclosed controlled barrier is part of the exact timing arrangement. It does not claim that journal surgery itself is a production fault mechanism."
+  },
+  "columns": [
+    "row_id",
+    "manifest_cell",
+    "attribution",
+    "ordered_boundary",
+    "mutation_truth",
+    "pre_kill_tail",
+    "injection",
+    "contract_branch",
+    "first_recovery_action",
+    "expected_verdict",
+    "coverage_status",
+    "terminal_assertions",
+    "evidence_required",
+    "dependency",
+    "notes"
+  ],
+  "rows": [
+    {
+      "row_id": "C-PRE-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "preflight",
+        "restartMode": "same-session"
+      },
+      "attribution": "not-applicable-no-mutation",
+      "ordered_boundary": "after Run acceptance / before step_started or compile request",
+      "mutation_truth": "none",
+      "pre_kill_tail": {
+        "type": "run_accepted",
+        "step": -1,
+        "attempt": 0,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 queued unfinished Run adoption",
+      "first_recovery_action": "none/queued-start",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "no step_started before interruption",
+        "exactly one first compile Execute after the start gate clears"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Manifest convention calls the first execution reexecute; no compile attribution exists yet."
+    },
+    {
+      "row_id": "C-PRE-002-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "pre-mutation",
+        "restartMode": "same-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after step_started fsync / before RequestScriptCompilation invocation",
+      "mutation_truth": "request-not-escaped",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Requires proof the request wrapper was never entered or never forwarded."
+    },
+    {
+      "row_id": "C-POST-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "same-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after RequestScriptCompilation return or request-escape uncertainty / before first step_waiting fsync",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 durable tail then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request",
+        "no adoption of the lost first attempt"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "request wrapper ordering"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Cannot truthfully share one formatVersion-1 verdict with the durable-wait post-mutation branch."
+    },
+    {
+      "row_id": "C-POST-002-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "same-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after a step_waiting carrying the compile token is durable / while compile is in flight",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "process terminal outcome undecided; not decided by this table"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Journal branch is settled; cross-process positive completion evidence is unresolved."
+    },
+    {
+      "row_id": "C-OUT-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "outcome-publish",
+        "restartMode": "same-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after Poll computes success / before step_succeeded fsync; prior step_waiting remains durable",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "true or completion edge"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 terminal-outcome loss then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "outcome republished only under the applicable completion-evidence rule"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "publication-boundary evidence"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Terminal outcome-publish proper for a waitable is resume; bare step_started is a different boundary."
+    },
+    {
+      "row_id": "C-JA-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "same-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "initial step_waiting append is torn and no earlier wait exists; durable tail is bare step_started",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "exactly one additional step_started and compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Initial wait-publication loss, not terminal outcome-publish proper."
+    },
+    {
+      "row_id": "C-JA-002-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "same-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "a later step_waiting or terminal outcome append is torn; an earlier step_waiting remains durable",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "zero additional step_started records"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "The exact row table keeps this branch distinct from C-JA-001."
+    },
+    {
+      "row_id": "C-CACHE-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "cache-write",
+        "restartMode": "same-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after the journal outcome or wait is durable / state.json is torn or absent",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_succeeded",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 cache rebuild; journal authoritative",
+      "first_recovery_action": "continue next step",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "cache never decides the branch",
+        "no compile step re-execution"
+      ],
+      "evidence_required": [
+        "pre/post state.json bytes and hash",
+        "journal hash and final durable record"
+      ],
+      "dependency": "contract-derived",
+      "notes": "A torn regenerable cache never changes recovery semantics."
+    },
+    {
+      "row_id": "C-PRE-001-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "preflight",
+        "restartMode": "new-session"
+      },
+      "attribution": "not-applicable-no-mutation",
+      "ordered_boundary": "after Run acceptance / before step_started or compile request",
+      "mutation_truth": "none",
+      "pre_kill_tail": {
+        "type": "run_accepted",
+        "step": -1,
+        "attempt": 0,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 queued unfinished Run adoption",
+      "first_recovery_action": "none/queued-start",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "no step_started before interruption",
+        "exactly one first compile Execute after the start gate clears"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Manifest convention calls the first execution reexecute; no compile attribution exists yet."
+    },
+    {
+      "row_id": "C-PRE-002-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "pre-mutation",
+        "restartMode": "new-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after step_started fsync / before RequestScriptCompilation invocation",
+      "mutation_truth": "request-not-escaped",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Requires proof the request wrapper was never entered or never forwarded."
+    },
+    {
+      "row_id": "C-POST-001-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "new-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after RequestScriptCompilation return or request-escape uncertainty / before first step_waiting fsync",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 durable tail then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request",
+        "no adoption of the lost first attempt"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "request wrapper ordering"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Cannot truthfully share one formatVersion-1 verdict with the durable-wait post-mutation branch."
+    },
+    {
+      "row_id": "C-POST-002-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "new-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after a step_waiting carrying the compile token is durable / while compile is in flight",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "process terminal outcome undecided; not decided by this table"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Journal branch is settled; cross-process positive completion evidence is unresolved."
+    },
+    {
+      "row_id": "C-OUT-001-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "outcome-publish",
+        "restartMode": "new-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after Poll computes success / before step_succeeded fsync; prior step_waiting remains durable",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "true or completion edge"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 terminal-outcome loss then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "outcome republished only under the applicable completion-evidence rule"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "publication-boundary evidence"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Terminal outcome-publish proper for a waitable is resume; bare step_started is a different boundary."
+    },
+    {
+      "row_id": "C-JA-001-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "new-session"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "initial step_waiting append is torn and no earlier wait exists; durable tail is bare step_started",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "exactly one additional step_started and compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Initial wait-publication loss, not terminal outcome-publish proper."
+    },
+    {
+      "row_id": "C-JA-002-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "new-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "a later step_waiting or terminal outcome append is torn; an earlier step_waiting remains durable",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "zero additional step_started records"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "The exact row table keeps this branch distinct from C-JA-001."
+    },
+    {
+      "row_id": "C-CACHE-001-NS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "cache-write",
+        "restartMode": "new-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "after the journal outcome or wait is durable / state.json is torn or absent",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_succeeded",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "controlled-journal-state",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 cache rebuild; journal authoritative",
+      "first_recovery_action": "continue next step",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "cache never decides the branch",
+        "no compile step re-execution"
+      ],
+      "evidence_required": [
+        "pre/post state.json bytes and hash",
+        "journal hash and final durable record"
+      ],
+      "dependency": "contract-derived",
+      "notes": "A torn regenerable cache never changes recovery semantics."
+    },
+    {
+      "row_id": "C-PRE-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "preflight",
+        "restartMode": "process"
+      },
+      "attribution": "not-applicable-no-mutation",
+      "ordered_boundary": "after Run acceptance / before step_started or compile request",
+      "mutation_truth": "none",
+      "pre_kill_tail": {
+        "type": "run_accepted",
+        "step": -1,
+        "attempt": 0,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 queued unfinished Run adoption",
+      "first_recovery_action": "none/queued-start",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "no step_started before interruption",
+        "exactly one first compile Execute after the start gate clears"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Manifest convention calls the first execution reexecute; no compile attribution exists yet."
+    },
+    {
+      "row_id": "C-PRE-002-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "pre-mutation",
+        "restartMode": "process"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after step_started fsync / before RequestScriptCompilation invocation",
+      "mutation_truth": "request-not-escaped",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Requires proof the request wrapper was never entered or never forwarded."
+    },
+    {
+      "row_id": "C-POST-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "process"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "after RequestScriptCompilation return or request-escape uncertainty / before first step_waiting fsync",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 durable tail then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "exactly one additional step_started",
+        "exactly one additional compile request",
+        "no adoption of the lost first attempt"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "request wrapper ordering"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Cannot truthfully share one formatVersion-1 verdict with the durable-wait post-mutation branch."
+    },
+    {
+      "row_id": "C-POST-002-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "post-mutation",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "after a step_waiting carrying the compile token is durable / while compile is in flight",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "foreign-token timeout reaches exactly one OW-RUN-004 NeedsReview without automatic retry"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census"
+      ],
+      "dependency": "spike-required:PK-W0-false",
+      "notes": "Journal branch is settled; cross-process positive completion evidence is unresolved."
+    },
+    {
+      "row_id": "C-OUT-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "outcome-publish",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "after Poll computes success / before step_succeeded fsync; prior step_waiting remains durable",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "true or completion edge"
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 terminal-outcome loss then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional step_started records",
+        "zero additional compile requests",
+        "compile completion observed only in the doomed process is not positive cross-process proof",
+        "foreign-token timeout reaches exactly one OW-RUN-004 NeedsReview without automatic retry"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census"
+      ],
+      "dependency": "spike-required:PK-COMPLETED-BEFORE-PUBLISH",
+      "notes": "Terminal outcome-publish proper for a waitable is resume; bare step_started is a different boundary."
+    },
+    {
+      "row_id": "C-JA-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "process"
+      },
+      "attribution": "unknown/degraded",
+      "ordered_boundary": "initial step_waiting append is torn and no earlier wait exists; durable tail is bare step_started",
+      "mutation_truth": "request-unknown",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "exactly one additional step_started and compile request"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Initial wait-publication loss, not terminal outcome-publish proper."
+    },
+    {
+      "row_id": "C-JA-002-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "journal-append",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "a later step_waiting or terminal outcome append is torn; an earlier step_waiting remains durable",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 torn-tail drop then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "torn-tail diagnostic evidence before recovery",
+        "zero additional step_started records",
+        "foreign-token timeout reaches exactly one OW-RUN-004 NeedsReview without automatic retry"
+      ],
+      "evidence_required": [
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "spike-required:PK-Wn-true",
+      "notes": "The exact row table keeps this branch distinct from C-JA-001."
+    },
+    {
+      "row_id": "C-CACHE-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "cache-write",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "after the journal outcome or wait is durable / state.json is torn or absent",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_succeeded",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "interruption",
+        "production_causal": true
+      },
+      "contract_branch": "F3 cache rebuild; journal authoritative",
+      "first_recovery_action": "continue next step",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "cache never decides the branch",
+        "no compile step re-execution"
+      ],
+      "evidence_required": [
+        "pre/post state.json bytes and hash",
+        "journal hash and final durable record"
+      ],
+      "dependency": "contract-derived",
+      "notes": "A torn regenerable cache never changes recovery semantics."
+    },
+    {
+      "row_id": "C-DR-001-SS",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "domain-reload",
+        "restartMode": "same-session"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "real domain reload after durable step_waiting; SessionState counters survive in the same Editor session",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": "false or true"
+        }
+      },
+      "injection": {
+        "kind": "real-domain-reload",
+        "trigger": "script compilation domain unload/load",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional compile requests",
+        "reload counter/event evidence recorded rather than assumed"
+      ],
+      "evidence_required": [
+        "domain reload markers",
+        "pre/post DomainReloadCounter values",
+        "resume token before and after reload",
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "contract-derived",
+      "notes": "Same-session reload evidence is not evidence for the real process boundary."
+    },
+    {
+      "row_id": "C-PK-001-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "kill after the step_started write and Flush(flushToDisk: true) are forwarded, while the journal append return is held before RunLoop can invoke Execute or RequestScriptCompilation",
+      "mutation_truth": "request-not-escaped",
+      "pre_kill_tail": {
+        "type": "step_started",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill+controlled-post-commit-flush-barrier",
+        "trigger": "Process.Kill while the post-fsync step_started append-return barrier holds",
+        "production_causal": false
+      },
+      "contract_branch": "F5 Idempotent bare StepStarted",
+      "first_recovery_action": "execute attempt+1",
+      "expected_verdict": "reexecute",
+      "coverage_status": "blocked-pending-spike",
+      "terminal_assertions": [
+        "no pre-kill compile request",
+        "exactly one additional compile request after recovery"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census",
+        "post-fsync append-return barrier evidence: write forwarded, flushToDisk forwarded, appendReturned=false"
+      ],
+      "dependency": "spike-required:PK-NO-REQUEST",
+      "notes": "The exact pre-request proof is main-thread control-flow ordering through the write-ahead journal: the real step_started bytes and fsync are forwarded, then the append return is held before RunLoop can invoke Execute. No direct request hook, fake Unity state, or timing-only inference is used; real Editor spike evidence remains required."
+    },
+    {
+      "row_id": "C-PK-002-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "kill after initial step_waiting is durable and before any Poll folds sawCompiling=true, while compile is in flight",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": false
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "Process.Kill after ready-to-kill.json",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "blocked-pending-spike",
+      "terminal_assertions": [
+        "zero additional compile requests",
+        "exactly one post-deadline OW-RUN-004 step_needs_review",
+        "zero step_failed and no second step_started"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census",
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "proof no compile-finished/not-required event precedes the kill"
+      ],
+      "dependency": "spike-required:PK-W0-false",
+      "notes": "Hardest no-positive-evidence case."
+    },
+    {
+      "row_id": "C-PK-003-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "kill after a later step_waiting whose token has sawCompiling=true is durable, while the same compile is in flight",
+      "mutation_truth": "request-escaped",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false,
+        "token": {
+          "sawCompiling": true
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill",
+        "trigger": "Process.Kill after ready-to-kill.json",
+        "production_causal": true
+      },
+      "contract_branch": "F4 StepWaiting same-attempt resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "blocked-pending-spike",
+      "terminal_assertions": [
+        "zero additional compile requests",
+        "persisted sawCompiling=true from the doomed process does not prove successor completion",
+        "exactly one post-deadline OW-RUN-004 step_needs_review"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census",
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256",
+        "proof no compile-finished/not-required event precedes the kill"
+      ],
+      "dependency": "spike-required:PK-Wn-true",
+      "notes": "Measures the predicted stale-edge hazard without ratifying it."
+    },
+    {
+      "row_id": "C-PK-004-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "compile completion observably reported in doomed process; kill inside the step_succeeded append before bytes/fsync complete",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_waiting",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": true,
+        "token": {
+          "sawCompiling": "true or completion edge"
+        }
+      },
+      "injection": {
+        "kind": "real-process-kill+controlled-journal-write-barrier",
+        "trigger": "Process.Kill while the forwarding journal stream is held before the terminal write",
+        "production_causal": false
+      },
+      "contract_branch": "F3 absent/torn terminal outcome then F4 StepWaiting resume",
+      "first_recovery_action": "poll same attempt",
+      "expected_verdict": "resume",
+      "coverage_status": "blocked-pending-spike",
+      "terminal_assertions": [
+        "zero additional compile requests",
+        "success computation is recorded separately from durable publication",
+        "compile completion in the doomed process still ends in exactly one OW-RUN-004 NeedsReview after the foreign-token deadline"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census",
+        "publication-boundary barrier evidence",
+        "proof compilation completion preceded the kill"
+      ],
+      "dependency": "spike-required:PK-COMPLETED-BEFORE-PUBLISH",
+      "notes": "Separates completion fact from durable proof; the stream wrapper forwards outside the armed barrier."
+    },
+    {
+      "row_id": "C-PK-005-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "process-unknown",
+      "ordered_boundary": "kill after the step_succeeded write and Flush(flushToDisk: true) are durable, before the journal append returns to RunLoop continuation",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_succeeded",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "real-process-kill+controlled-post-commit-flush-barrier",
+        "trigger": "Process.Kill after the post-commit durable-success checkpoint",
+        "production_causal": false
+      },
+      "contract_branch": "F4 StepSucceeded continuation",
+      "first_recovery_action": "continue next step",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "zero additional compile step_started records",
+        "zero additional compile requests",
+        "no repoll of the compile step"
+      ],
+      "evidence_required": [
+        "arrange-events.ndjson and verify-events.ndjson",
+        "ready-to-kill checkpoint and kill timestamp ordering",
+        "prekill-journal.ndjson and prekill-snapshot.json",
+        "verify-evidence.json plus verify-lifecycle-observations.ndjson / firstLifecycleObservations",
+        "raw child -logFile plus stdout/stderr",
+        "Library/ScriptAssemblies pre/post hash census",
+        "exact durable journal tail: type/step/attempt/session/seq/full resume token/torn-byte state",
+        "step_started, step_succeeded and compile-request counts",
+        "journal/state/lock copies with SHA-256"
+      ],
+      "dependency": "spike-required:PK-AFTER-SUCCESS",
+      "notes": "Positive journal control using a disclosed post-commit append-return barrier; it does not answer missing-completion-evidence semantics."
+    },
+    {
+      "row_id": "C-PK-000-P",
+      "manifest_cell": {
+        "operation": "unity.script.compile",
+        "faultPoint": "process-kill",
+        "restartMode": "process"
+      },
+      "attribution": "owned",
+      "ordered_boundary": "no kill: production compile wait completes normally in the arrange process",
+      "mutation_truth": "compile-completed",
+      "pre_kill_tail": {
+        "type": "step_succeeded",
+        "step": 0,
+        "attempt": 1,
+        "tornBytesFollow": false
+      },
+      "injection": {
+        "kind": "control-no-kill",
+        "trigger": "none",
+        "production_causal": true
+      },
+      "contract_branch": "control arrangement validity",
+      "first_recovery_action": "none/terminal-already-durable",
+      "expected_verdict": "resume",
+      "coverage_status": "deferred",
+      "terminal_assertions": [
+        "compile request/events/token/outcome ordering captured",
+        "exactly one compile request and one terminal outcome or explicit inconclusive result"
+      ],
+      "evidence_required": [
+        "spike-spec.json with compile workload file list, byte counts and hashes",
+        "arrange-events.ndjson plus arrange-event-write-failures.ndjson when present",
+        "arrange-control.json and arrange-complete.json",
+        "durableCompileEvents derived from arrange-events.ndjson with evidenceComplete=true",
+        "postcontrol-journal.ndjson, postcontrol-state.json, postcontrol-plan.json, postcontrol-workflow.json, postcontrol-lock.json/coordinator.lock copies and postcontrol-snapshot.json",
+        "raw arrange-control -logFile plus arrange-control-stdout-stderr.txt",
+        "Library/ScriptAssemblies precontrol/postcontrol hash census in control-census.json",
+        "artifact-manifest.json",
+        "not applicable to this no-kill control: ready-to-kill.json, kill.json/kill-result.json, prekill/postkill snapshots, verify-events.ndjson, verify-lifecycle-observations.ndjson and verify-evidence.json"
+      ],
+      "dependency": "spike-required:PK-C0-control",
+      "notes": "Control proves workload and instrumentation; it is not itself a recovery row."
+    }
+  ]
+}

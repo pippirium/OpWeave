@@ -113,6 +113,14 @@ namespace OpWeave.UnityAdapter.Tests
                         VerifyMatrix(jobDir);
                         EditorApplication.Exit(0);
                         break;
+                    case "arrange-fault":
+                        ArrangeFault(jobDir);
+                        FinishArrange(exitMode, jobDir);
+                        break;
+                    case "verify-fault":
+                        VerifyFault(jobDir);
+                        EditorApplication.Exit(0);
+                        break;
                     default:
                         throw new InvalidOperationException(
                             "unknown scenario '" + scenario + "'");
@@ -590,6 +598,25 @@ namespace OpWeave.UnityAdapter.Tests
             EditorProcessHarness.AtomicWriteFile(
                 Path.Combine(jobDir, "verdicts.json"),
                 verdicts.ToString(Newtonsoft.Json.Formatting.None));
+            ScrubMatrixFolder();
+        }
+
+        // The matrix's generated asset tree — including every .cs file a
+        // script.* cell wrote — must not outlive the child that consumed
+        // it: left in the clone it is a stale global-namespace type (a
+        // same-named class a later suite's cell writes is a project-wide
+        // CS0101 the next child cannot compile past) and an OW-UNITY-005
+        // occupied path for the next arrange. DeleteAsset removes the
+        // folder, the files and their .meta sidecars; Refresh flushes
+        // the removal to disk in batchmode — the same ordering the
+        // in-domain suite's teardown uses.
+        private static void ScrubMatrixFolder()
+        {
+            if (AssetDatabase.IsValidFolder(AtF07Matrix.Folder))
+            {
+                AssetDatabase.DeleteAsset(AtF07Matrix.Folder);
+                AssetDatabase.Refresh();
+            }
         }
 
         private sealed class MatrixSpec
@@ -609,6 +636,259 @@ namespace OpWeave.UnityAdapter.Tests
                 Tagged = (string)parsed["tagged"]!,
                 Head = (string)parsed["head"]!,
             };
+        }
+
+        // ── T-W4.6-14 fault scenarios: the coverage manifest's process ──
+        // ── cells for the Idempotent mutation Operations and the two ───
+        // ── package Operations, across a real Editor kill + restart. ────
+        //
+        // The parent's fault-spec.json enumerates one (Operation, fault
+        // point) entry per manifest process cell; the arrange child parks
+        // or accepts one Run per entry on its own store, the parent kills
+        // the child, applies each entry's journal/state cut and the
+        // verify successor folds, recovers and settles every Run —
+        // reporting the journal facts the parent's assertions read.
+        private sealed class FaultEntry
+        {
+            internal string Id = "";
+            internal string Key = "";
+            internal string Fault = "";
+
+            // A §F5 Reconcilable-set key (including the package pair)
+            // parks through the matrix registration and ArrangeSteps;
+            // an Idempotent-set key through RegisterIdempotent and the
+            // MutSpec world prep.
+            internal bool IsMatrixKey =>
+                AtF07Matrix.OpKeys.Contains(Key);
+
+            // The waitable cells that keep the parked step_waiting{0}
+            // tail — the post-mutation/outcome-publish/process-kill
+            // boundaries of a mid-request Operation — versus the
+            // pre-state the preflight and pre-mutation cells prove.
+            internal bool PreStateViews =>
+                Fault == "pre-mutation" || Fault == "preflight";
+        }
+
+        private sealed class FaultSpec
+        {
+            internal MatrixSpec Matrix = new MatrixSpec();
+            internal List<FaultEntry> Entries = new List<FaultEntry>();
+        }
+
+        private static FaultSpec ReadFaultSpec(string jobDir)
+        {
+            var parsed = JObject.Parse(
+                File.ReadAllText(Path.Combine(jobDir, "fault-spec.json")));
+            var spec = new FaultSpec
+            {
+                Matrix =
+                {
+                    Dep = (string)parsed["dep"]!,
+                    Tagged = (string)parsed["tagged"]!,
+                    Head = (string)parsed["head"]!,
+                },
+            };
+            foreach (var e in (JArray)parsed["entries"]!)
+            {
+                spec.Entries.Add(new FaultEntry
+                {
+                    Id = (string)e["id"]!,
+                    Key = (string)e["key"]!,
+                    Fault = (string)e["fault"]!,
+                });
+            }
+            return spec;
+        }
+
+        // The arrange-fault child: one [op -> hold] Run per spec entry —
+        // parked at its durable step_waiting, or accepted-and-never-ticked
+        // for the preflight cells. The Idempotent keys prep their world
+        // once (prepped gates the repeated fault entries of a key); the
+        // package keys reuse the matrix's ArrangeSteps — its Prep inside —
+        // on the same arrange-time package views. The parked fixtures are
+        // NEVER disposed: each host's OS-held coordinator exclusion must
+        // die with the process — the killed child's dead-owner lock
+        // hand-off the successor Editor proves.
+        private static void ArrangeFault(string jobDir)
+        {
+            var spec = ReadFaultSpec(jobDir);
+            var importGate = Path.Combine(jobDir, "import.gate");
+            var runs = new JObject();
+            var fixtures = new List<RunnerHostFixture>();
+            foreach (var entry in spec.Entries)
+            {
+                var store = Path.Combine(jobDir, "store-" + entry.Id);
+                var fixture = new RunnerHostFixture(store);
+                fixtures.Add(fixture);
+                // The saved, empty base scene precedes every prep —
+                // ArrangeMatrix's ordering: NewScene(Single) closes the
+                // leftover scenes a previous entry's prep opened, so each
+                // entry preps its key's world on a clean slate (the same
+                // key's entries build identical refs — MutSpec is
+                // deterministic — which the verify child's single prep
+                // per key satisfies).
+                AtF07Matrix.EnsureBaseScene();
+                PlanStep[] steps;
+                Action<string>? bind;
+                if (entry.IsMatrixKey)
+                {
+                    RegisterMatrixAll(fixture, spec.Matrix, arrange: true);
+                    // One product directory per fault cell: the key's
+                    // sibling entries run in this same Editor session,
+                    // and a never-overwrite product (scene.create's
+                    // Created.unity and every file the asset/script/prefab
+                    // creates refuse to replace) left under the shared
+                    // Folder/key path makes the next cell's step 0 fail
+                    // OW-UNITY-005 before it can park.
+                    (steps, bind) = AtF07Matrix.ArrangeSteps(
+                        entry.Key, spec.Matrix.Dep,
+                        AtF07Matrix.Folder + "/" + entry.Id);
+                }
+                else
+                {
+                    AtF07Matrix.RegisterIdempotent(fixture, importGate);
+                    AtF07Matrix.MutSpec(entry.Key).Prep();
+                    (steps, bind) = AtF07Matrix.MutArrangeSteps(entry.Key);
+                }
+                var all = steps.Concat(new[]
+                {
+                    AtF07Matrix.Step(1, "h", AtF07Matrix.HoldOp, '4',
+                        next: -1, idempotency: Idempotency.Idempotent),
+                }).ToArray();
+                var plan = RunnerHostFixture.Plan(
+                    AtF07Matrix.WorkflowId, all);
+                var doc = AtF07Matrix.Doc(
+                    new[] { ("s", steps[0].OperationId),
+                        ("h", AtF07Matrix.HoldOp) },
+                    ("s", "h"));
+                var runId = Accept(fixture, plan, doc);
+                bind?.Invoke(runId);
+                if (entry.Fault != "preflight")
+                {
+                    Park(fixture, store, plan, runId);
+                }
+                runs[entry.Id] = runId;
+            }
+            var checkpoint = new JObject { ["runs"] = runs };
+            EditorProcessHarness.AtomicWriteFile(
+                Path.Combine(jobDir, "fault-runs.json"),
+                checkpoint.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        // The verify-fault successor: per entry it re-establishes the
+        // world (the Idempotent key's pre-state — the successor Editor's
+        // fresh scenes and the on-disk artifacts the arrange wrote —
+        // give re-execution its provable world; the package entries take
+        // the pre- or post-state views the cell prescribes), folds the
+        // journal before recovery (the OW-STORE-002 tail-drop / fold
+        // verdict evidence), runs the real §F4 pass, settles the resumed
+        // Run and records the journal facts the parent asserts.
+        private static void VerifyFault(string jobDir)
+        {
+            var spec = ReadFaultSpec(jobDir);
+            var checkpoint = JObject.Parse(
+                File.ReadAllText(Path.Combine(jobDir, "fault-runs.json")));
+            var runs = (JObject)checkpoint["runs"]!;
+            var importGate = Path.Combine(jobDir, "import.gate");
+            // The file gate releases every waiting tail — the resumed
+            // wait completes deterministically, with no Editor-state or
+            // asynchronous-import race.
+            File.WriteAllText(importGate, "go");
+            var verdicts = new JObject();
+            foreach (var entry in spec.Entries)
+            {
+                var runId = (string)runs[entry.Id]!;
+                var store = Path.Combine(jobDir, "store-" + entry.Id);
+                var verdict = new JObject
+                {
+                    ["runId"] = runId,
+                    ["key"] = entry.Key,
+                    ["fault"] = entry.Fault,
+                };
+                try
+                {
+                    var fixture = new RunnerHostFixture(store);
+                    try
+                    {
+                        if (entry.IsMatrixKey)
+                        {
+                            RegisterMatrixAll(fixture, spec.Matrix,
+                                arrange: entry.PreStateViews);
+                            // The Reconcilable keys run the parked-tail
+                            // cells only — the resumed Run continues the
+                            // hold, never re-executes step 0 — but every
+                            // entry still starts from the same saved,
+                            // empty base scene the arrange child built
+                            // its refs on.
+                            AtF07Matrix.EnsureBaseScene();
+                        }
+                        else
+                        {
+                            AtF07Matrix.RegisterIdempotent(
+                                fixture, importGate);
+                            // The pre-state world precedes every resumed
+                            // Run: an earlier entry of the same key may
+                            // have consumed it (scene.close shut the
+                            // probe), and every entry preps on the same
+                            // saved, empty base scene — exactly one
+                            // target of each fixed MutSpec name per
+                            // entry. Ref keys the plan baked carry the
+                            // arrange session's globalId/handle, so only
+                            // the path/scene channels can re-resolve in
+                            // this successor Editor (§G2 OW-UNITY-002);
+                            // the manifest marks the five ref-bound
+                            // keys' re-executing cells unsupported.
+                            AtF07Matrix.EnsureBaseScene();
+                            AtF07Matrix.MutSpec(entry.Key).Prep();
+                        }
+                        var host = fixture.Host;
+                        var fold = host.Store.Load(runId);
+                        verdict["foldState"] =
+                            fold.Ok && fold.Value is { } snap
+                                ? snap.State.ToString() : "";
+                        verdict["loadDiagnostics"] =
+                            DescribeCodes(fold.Diagnostics);
+                        var recovered = host.RecoverRuns();
+                        verdict["recoveryOk"] = recovered.Ok;
+                        verdict["exclusionHeld"] =
+                            recovered.Ok && recovered.Value!.ExclusionHeld;
+                        var waitStep =
+                            (entry.Key == "package.add" ||
+                                entry.Key == "package.remove") &&
+                            entry.PreStateViews ? 0 : 1;
+                        AtF07Matrix.Settle(
+                            host, fixture, store, runId, waitStep);
+                        verdict["state"] = host.Coordinator.StateOf(runId)
+                            .ToString();
+                        var lines = RunnerHostFixture.JournalLines(
+                            store, runId);
+                        verdict["runResumed"] = lines.Any(
+                            l => l.Contains("\"type\":\"run_resumed\""));
+                        verdict["stepNeedsReview"] = lines.Any(
+                            l => l.Contains("\"type\":\"step_needs_review\"") &&
+                                l.Contains("\"step\":0"));
+                        verdict["stepStarted"] = lines.Count(
+                            l => l.Contains("\"type\":\"step_started\"") &&
+                                l.Contains("\"step\":0"));
+                        verdict["stepSucceeded"] = lines.Count(
+                            l => l.Contains("\"type\":\"step_succeeded\"") &&
+                                l.Contains("\"step\":0"));
+                    }
+                    finally
+                    {
+                        fixture.Dispose();
+                    }
+                }
+                catch (Exception e)
+                {
+                    verdict["error"] = e.ToString();
+                }
+                verdicts[entry.Id] = verdict;
+            }
+            EditorProcessHarness.AtomicWriteFile(
+                Path.Combine(jobDir, "fault-verdicts.json"),
+                verdicts.ToString(Newtonsoft.Json.Formatting.None));
+            ScrubMatrixFolder();
         }
 
         // The matrix registration: every standard Reconcilable Operation at

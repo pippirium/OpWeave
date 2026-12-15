@@ -1,0 +1,29 @@
+{
+    "name": "OpWeave.DocumentServices.Tests",
+    "rootNamespace": "OpWeave.DocumentServices.Tests",
+    "references": [
+        "OpWeave.Core",
+        "OpWeave.DocumentServices",
+        "OpWeave.Operations",
+        "OpWeave.UnityAdapter",
+        "OpWeave.UnityAdapter.Tests",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll",
+        "Newtonsoft.Json.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

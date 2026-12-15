@@ -28,6 +28,7 @@ using System.Reflection;
 using NUnit.Framework;
 using OpWeave.Core;
 using OpWeave.Core.Operations;
+using OpWeave.Core.Persistence;
 using OpWeave.Core.Runtime;
 using OpWeave.UnityAdapter;
 using OpWeave.Viewer;
@@ -72,11 +73,17 @@ namespace OpWeave.UnityAdapter.Tests
         [SetUp]
         public void SetUp()
         {
+            // Every segment stays short on purpose: the setup's sample
+            // workflow lock file lands at <setupRoot>/Assets/OpWeave/
+            // Workflows/.opweave-locks/json-<64 hex>.lock, and in the
+            // exported TestProject lane a long per-test root pushes that
+            // path over the 260-character Windows limit — the write then
+            // reports a Failed item instead of throwing.
             var root = Path.Combine(
-                ProjectRoot, "Library", "OpWeaveRegistryTabTests",
-                "t" + Guid.NewGuid().ToString("N"));
-            _stateDir = Path.Combine(root, "state");
-            _setupRoot = Path.Combine(root, "project");
+                ProjectRoot, "Library", "owrt",
+                Guid.NewGuid().ToString("N").Substring(0, 8));
+            _stateDir = Path.Combine(root, "s");
+            _setupRoot = Path.Combine(root, "p");
         }
 
         [TearDown]
@@ -739,6 +746,51 @@ namespace OpWeave.UnityAdapter.Tests
 
         // ── Setup Project ───────────────────────────────────────────────
 
+        // The §M.3 layout's sample workflow — the one item whose create
+        // goes through JsonSaveCoordinator, so the one a too-long root
+        // fails on the lock path.
+        private const string SampleWorkflowRelPath =
+            "Assets/OpWeave/Workflows/sample.opweave.json";
+
+        // Proves before the run that the lock file the sample workflow's
+        // write acquires stays under the 260-character Windows path
+        // limit — the failure shape otherwise is a Failed item, never an
+        // exception, and the assertion names the offending path.
+        private static void AssertSetupLockPathWithinLimit(string setupRoot)
+        {
+            var coordinator = new JsonSaveCoordinator(setupRoot);
+            var owned = coordinator.ResolveOwnedPath(Path.Combine(
+                setupRoot,
+                SampleWorkflowRelPath.Replace(
+                    '/', Path.DirectorySeparatorChar)));
+            Assert.That(owned.Status, Is.EqualTo(PathResolveStatus.Resolved),
+                "the sample workflow path must resolve inside the " +
+                "scratch setup root: " + owned.ErrorMessage);
+            var lockPath = coordinator.LockPathFor(owned.ResolvedPath!);
+            Assert.That(lockPath.Length, Is.LessThan(260),
+                "the sample workflow's lock path crosses the " +
+                "260-character Windows limit (" + lockPath.Length +
+                " characters): " + lockPath);
+        }
+
+        // The failed items the Bound seam logged, with their errors — so
+        // an IsSetupComplete failure names its cause.
+        private static string DescribeSetupFailures(Bound bound)
+        {
+            if (bound.Logged.Count == 0)
+            {
+                return "no setup result was logged";
+            }
+            var failed = bound.Logged
+                .SelectMany(result => result.Failed)
+                .Select(item => item.Path +
+                    (item.Error is null ? "" : " (" + item.Error + ")"))
+                .ToList();
+            return failed.Count == 0
+                ? "(no failed items were logged)"
+                : string.Join("; ", failed);
+        }
+
         [Test]
         public void SetupButton_ShownOnlyBeforeSetup_RunsAndHides()
         {
@@ -756,12 +808,15 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(OpWeaveProjectSetup.IsSetupComplete(bound.SetupRoot),
                 Is.False);
 
+            AssertSetupLockPathWithinLimit(bound.SetupRoot);
             bound.Window.InvokeRegistrySetup();
 
             Assert.That(bound.Logged, Has.Count.EqualTo(1),
                 "the run's result must be listed through the seam");
             Assert.That(OpWeaveProjectSetup.IsSetupComplete(bound.SetupRoot),
-                Is.True);
+                Is.True,
+                "setup did not complete — failed items: " +
+                DescribeSetupFailures(bound));
             Assert.That(panel.style.display.value, Is.EqualTo(DisplayStyle.None),
                 "the button hides once setup completed");
         }
@@ -1231,9 +1286,12 @@ namespace OpWeave.UnityAdapter.Tests
             // Setup completes on disk; the button hides in the same domain.
             Assert.That(added.Pane.Q(RegistryViewerTab.SetupPanelName)!
                     .style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            AssertSetupLockPathWithinLimit(UnitySetupRoot);
             added.Window.InvokeRegistrySetup();
             Assert.That(OpWeaveProjectSetup.IsSetupComplete(UnitySetupRoot),
-                Is.True);
+                Is.True,
+                "setup did not complete — failed items: " +
+                DescribeSetupFailures(added));
             Assert.That(added.Pane.Q(RegistryViewerTab.SetupPanelName)!
                     .style.display.value, Is.EqualTo(DisplayStyle.None));
 

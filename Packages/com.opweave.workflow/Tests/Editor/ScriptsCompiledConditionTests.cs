@@ -49,14 +49,19 @@ namespace OpWeave.UnityAdapter.Tests
 
         private static JsonValue Token(
             int reloadCount = 7, int compileCount = 3,
-            bool sawCompiling = false, params string[] errors) =>
-            JsonValue.From(new JObject
+            bool sawCompiling = false, string? editorSessionId = null,
+            params string[] errors)
+        {
+            var obj = new JObject
             {
                 ["reloadCount"] = reloadCount,
                 ["compileCount"] = compileCount,
                 ["sawCompiling"] = sawCompiling,
                 ["errors"] = new JArray(errors),
-            });
+                ["editorSessionId"] = editorSessionId ?? EditorSessionId.GetOrCreate(),
+            };
+            return JsonValue.From(obj);
+        }
 
         [Test]
         public void Check_NothingObserved_StaysPending()
@@ -88,11 +93,33 @@ namespace OpWeave.UnityAdapter.Tests
         public void Check_SawCompilingThenIdle_ReturnsDone()
         {
             // A compile that started and ended between two checks still
-            // counts: the first check records sawCompiling in the token.
+            // counts in the same Editor process: the first check records
+            // sawCompiling in the token.
             var pending = Condition(isCompiling: () => true).Check(Token());
             Assert.That(pending.Kind, Is.EqualTo(WaitStatusKind.Pending));
             var verdict = Condition().Check(pending.ResumeToken!);
             Assert.That(verdict.Kind, Is.EqualTo(WaitStatusKind.Done));
+        }
+
+        [Test]
+        public void Check_PersistedSawCompilingFromDeadEditorProcess_DoesNotProveCompletion()
+        {
+            // Positive-proof regression: even when the dead process's token
+            // carries sawCompiling=true and every successor-side counter has
+            // moved, none of those signals belongs to this exact compile in
+            // this process. The wait stays bounded-pending for the timeout
+            // path instead of succeeding.
+            var token = Token(
+                sawCompiling: true, editorSessionId: "dead-editor-process");
+            var verdict = Condition(
+                    reloadCount: () => int.MaxValue,
+                    compileFinishedCount: () => int.MaxValue)
+                .Check(token);
+            Assert.That(verdict.Kind, Is.EqualTo(WaitStatusKind.Pending));
+            var persisted = (JObject)verdict.ResumeToken!.ToToken();
+            Assert.That((string)persisted["editorSessionId"]!,
+                Is.EqualTo("dead-editor-process"));
+            Assert.That((bool)persisted["sawCompiling"]!, Is.True);
         }
 
         [Test]
@@ -271,7 +298,8 @@ namespace OpWeave.UnityAdapter.Tests
         {
             // The request-time snapshot: either counter moving past it is
             // observed completion.
-            var token = ScriptsCompiledCondition.InitialToken(5, 9);
+            var token = ScriptsCompiledCondition.InitialToken(
+                5, 9, EditorSessionId.GetOrCreate());
             Assert.That(
                 Condition(compileFinishedCount: () => 10).Check(token).Kind,
                 Is.EqualTo(WaitStatusKind.Done));

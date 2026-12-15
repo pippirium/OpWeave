@@ -45,6 +45,25 @@ using System.Runtime.CompilerServices;
 // Viewer binds, never a second journal writer.
 [assembly: InternalsVisibleTo("OpWeave.GraphToolkit")]
 
+// SPEC §H7 item 3 (T-W5.3-17): the presentation-neutral document
+// services drive the same internal JsonSaveCoordinator write path and
+// intent records the Graph Toolkit surface already binds — the single
+// coordinator is never duplicated or bypassed. The tests build
+// Core-internal fixtures (intent records, planHash parts) the same way
+// the other EditMode assemblies do.
+[assembly: InternalsVisibleTo("OpWeave.DocumentServices")]
+[assembly: InternalsVisibleTo("OpWeave.DocumentServices.Tests")]
+
+// SPEC §H9 (T-W5.1-04): the legacy document lane's DocumentSyncSurface
+// implementation records the member-presence markers (internal on
+// WorkflowDocumentData / WorkflowDocument) through its §H7 Export merge and
+// reaches the internal JsonSaveCoordinator only through
+// DocumentSyncWorkflow.Coordinator — the single write path, never a second
+// one. Its EditMode tests build intent-record fixtures the same way the
+// DocumentServices tests do.
+[assembly: InternalsVisibleTo("OpWeave.LegacyEditor")]
+[assembly: InternalsVisibleTo("OpWeave.LegacyEditor.Tests")]
+
 // The OpWeave.LockSmoke second-process helper exercises JsonSaveCoordinator
 // across a real OS process boundary exactly like the CoordinatorRunLock
 // smokes — the product path, never a reimplementation.

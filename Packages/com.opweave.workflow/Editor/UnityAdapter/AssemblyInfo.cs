@@ -30,3 +30,18 @@ using System.Runtime.CompilerServices;
 // hierarchy-path encoding (RefHierarchyPath) instead of duplicating them —
 // the same internals the EditMode test assembly already sees.
 [assembly: InternalsVisibleTo("OpWeave.Testing")]
+// T-W5.3-17 (SPEC §H7 item 3, §H8 items 1-2): the presentation-neutral
+// document services reach the runner host's internal AcceptRun gate and
+// CurrentRunPolicyEnvironment, the stage-4 build's RegistryBuildHost
+// publication and the Unity type/provider internals — the same seams the
+// Graph Toolkit surface already binds, never a second writer.
+[assembly: InternalsVisibleTo("OpWeave.DocumentServices")]
+[assembly: InternalsVisibleTo("OpWeave.DocumentServices.Tests")]
+// SPEC §C3 step 8 / §H9: the legacy editor's read-only projection resolves
+// node descriptors through the same atomic publication point the Graph
+// Toolkit surface reads — RegistryPublication.Shared — never a second
+// registry source (T-W5.1-04).
+[assembly: InternalsVisibleTo("OpWeave.LegacyEditor")]
+// T-W5.1-06: test-only access for the legacy execution fixtures to the
+// internal runner-host constructor/seams; no production or public API.
+[assembly: InternalsVisibleTo("OpWeave.LegacyEditor.Tests")]

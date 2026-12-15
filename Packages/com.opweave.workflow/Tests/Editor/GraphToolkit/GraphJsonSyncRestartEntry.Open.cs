@@ -51,6 +51,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
@@ -119,7 +120,7 @@ namespace OpWeave.UnityAdapter.Tests
             var graph = NewGraph(FixtureV1);
             var first = SaveJson(graph);
             Require(
-                first.SaveStatus == GraphJsonSaveStatus.Saved &&
+                first.SaveStatus == DocumentSaveStatus.Saved &&
                 File.Exists(JsonPath),
                 "the first-link save must create " + JsonPath +
                     " (status " + first.SaveStatus + ")");
@@ -138,7 +139,7 @@ namespace OpWeave.UnityAdapter.Tests
             var graph = NewGraph(FixtureV1);
             var first = SaveJson(graph);
             Require(
-                first.SaveStatus == GraphJsonSaveStatus.Saved &&
+                first.SaveStatus == DocumentSaveStatus.Saved &&
                 File.Exists(JsonPath),
                 "the first-link save must create " + JsonPath +
                     " (status " + first.SaveStatus + ")");
@@ -146,7 +147,7 @@ namespace OpWeave.UnityAdapter.Tests
             GraphDatabase.SaveGraph(graph);
             var second = SaveJson(graph);
             Require(
-                second.SaveStatus == GraphJsonSaveStatus.Saved,
+                second.SaveStatus == DocumentSaveStatus.Saved,
                 "the model-clean save must publish its update (status " +
                     second.SaveStatus + ")");
         }
@@ -203,7 +204,7 @@ namespace OpWeave.UnityAdapter.Tests
             {
                 prompts++;
                 presented = check.PresentedRevision;
-                return GraphJsonSyncChoice.Cancel;
+                return DocumentSyncChoice.Cancel;
             };
             var gate = new HeadlessErrorGate();
             var performedBefore = PerformedOf(guid);
@@ -338,7 +339,7 @@ namespace OpWeave.UnityAdapter.Tests
             GraphJsonSync.OpenChoiceProvider = check =>
             {
                 prompts++;
-                return GraphJsonSyncChoice.Cancel;
+                return DocumentSyncChoice.Cancel;
             };
             var gate = new HeadlessErrorGate();
             var performedBefore = PerformedOf(guid);

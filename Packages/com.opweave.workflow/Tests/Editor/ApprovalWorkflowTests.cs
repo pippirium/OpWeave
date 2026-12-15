@@ -20,7 +20,9 @@
 // Core decision API.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
@@ -1090,6 +1092,180 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.AreEqual(
                 1, RunnerHostFixture.JournalCount(_root, runId, "\"type\":\"approval_"),
                 "the expired Run takes no further decision records");
+        }
+
+        // ── Reload recovery: the approval deadline survives a domain loss ──
+
+        // The durable accept instant — the journaled run_accepted ts the
+        // re-armed deadline counts from (SPEC §F2, T-W1.8-11 F-1).
+        private static DateTimeOffset JournaledAcceptUtc(string root, string runId)
+        {
+            foreach (var line in RunnerHostFixture.JournalLines(root, runId))
+            {
+                if (line.Contains("\"type\":\"run_accepted\""))
+                {
+                    using var reader = new JsonTextReader(new StringReader(line))
+                    {
+                        DateParseHandling = DateParseHandling.None,
+                    };
+                    return DateTimeOffset.Parse(
+                        (string)JObject.Load(reader)["ts"]!,
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal |
+                            DateTimeStyles.AdjustToUniversal);
+                }
+            }
+            Assert.Fail("the journal has no run_accepted record");
+            return default;
+        }
+
+        // An AwaitingApproval Run recovered across a domain reload keeps the
+        // deadline its admission armed: the re-armed instant is the journaled
+        // accept ts plus approvalTimeoutMinutes — never restarted at the
+        // recovery moment (SPEC §H4 item 3). A wait already past it expires
+        // through the same OW-PERM-003 rejection path a live expiry takes.
+        [Test]
+        public void RecoveredAwaitingApprovalKeepsItsOriginalDeadlineAndExpires()
+        {
+            var live = NewFixture();
+            live.LoadSettings = () => OpWeaveSettingsLoader.Parse(
+                "{\"version\":2,\"approvalTimeoutMinutes\":60}");
+            live.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", live.Events), 'a');
+            var plan = AskPlan(WorkflowId, 'a');
+            var doc = AskDoc(WorkflowId);
+            var accepted = Accept(live, plan, doc);
+            Assert.IsTrue(accepted.Ok, "accept failed: " + Describe(accepted.Diagnostics));
+            var runId = accepted.Value!.RunId;
+            Assert.AreEqual(RunState.AwaitingApproval, live.Host.Coordinator.StateOf(runId));
+
+            // The reload: a fresh host over the same store root — the fake
+            // clock moves to real time because the journaled accept ts is a
+            // wall-clock instant (UtcTimestamp.Now()).
+            var fresh = NewFixture();
+            fresh.LoadSettings = live.LoadSettings;
+            fresh.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", fresh.Events), 'a');
+            fresh.Clock.UtcNow = DateTimeOffset.UtcNow;
+            var recovered = fresh.Host.RecoverRuns();
+            Assert.IsTrue(recovered.Ok, "recovery failed: " + Describe(recovered.Diagnostics));
+            Assert.AreEqual(
+                RunState.AwaitingApproval, fresh.Host.Coordinator.StateOf(runId));
+
+            // The deadline is re-armed from the journaled accept instant —
+            // not re-dated to the recovery moment.
+            var detail = fresh.Host.Approvals.DetailOf(runId);
+            Assert.IsNotNull(detail);
+            Assert.AreEqual(
+                1, fresh.Host.Approvals.PendingApprovals.Count,
+                "the recovered wait is tracked for expiry again");
+            Assert.AreEqual(
+                JournaledAcceptUtc(_root, runId) + TimeSpan.FromMinutes(60),
+                detail!.DeadlineUtc,
+                "the deadline counts from the journaled accept ts — never restarted");
+
+            // Still inside the original window — the Run waits.
+            fresh.Clock.Advance(TimeSpan.FromMinutes(30));
+            Assert.IsTrue(fresh.Host.Tick().Ok);
+            Assert.AreEqual(
+                RunState.AwaitingApproval, fresh.Host.Coordinator.StateOf(runId));
+
+            // Past the original deadline the recovered wait expires exactly
+            // like a live one.
+            fresh.Clock.Advance(TimeSpan.FromMinutes(31));
+            var tick = fresh.Host.Tick();
+            Assert.IsTrue(tick.Ok, "Tick failed: " + Describe(tick.Diagnostics));
+            Assert.AreEqual(RunState.Cancelled, fresh.Host.Coordinator.StateOf(runId));
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHasAll(
+                    _root, runId,
+                    "\"type\":\"approval_rejected\"",
+                    "\"reason\":\"" + OpWeaveApprovalService.ExpiredReason + "\""));
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHasAll(
+                    _root, runId, "\"type\":\"run_finished\"",
+                    "\"state\":\"cancelled\"", "OW-PERM-003"));
+            Assert.IsEmpty(fresh.Events);
+        }
+
+        // The re-armed expiry fires exactly once however often the domain
+        // reloads: the journaled approval_rejected ends the Run terminal, so
+        // no later pass ever arms or rejects it again.
+        [Test]
+        public void RecoveredAwaitingApprovalExpiresExactlyOnceAcrossReloads()
+        {
+            var live = NewFixture();
+            live.LoadSettings = () => OpWeaveSettingsLoader.Parse(
+                "{\"version\":2,\"approvalTimeoutMinutes\":1}");
+            live.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", live.Events), 'a');
+            var plan = AskPlan(WorkflowId, 'a');
+            var doc = AskDoc(WorkflowId);
+            var accepted = Accept(live, plan, doc);
+            Assert.IsTrue(accepted.Ok, "accept failed: " + Describe(accepted.Diagnostics));
+            var runId = accepted.Value!.RunId;
+
+            // First reload: the recovered wait expires past its deadline.
+            var fresh = NewFixture();
+            fresh.LoadSettings = live.LoadSettings;
+            fresh.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", fresh.Events), 'a');
+            fresh.Clock.UtcNow = DateTimeOffset.UtcNow;
+            Assert.IsTrue(fresh.Host.RecoverRuns().Ok);
+            fresh.Clock.Advance(TimeSpan.FromMinutes(2));
+            Assert.IsTrue(fresh.Host.Tick().Ok);
+            Assert.AreEqual(RunState.Cancelled, fresh.Host.Coordinator.StateOf(runId));
+
+            // Second reload after the end: the terminal Run is outside the
+            // unfinished set — nothing re-arms and nothing rejects again.
+            var later = NewFixture();
+            later.LoadSettings = live.LoadSettings;
+            later.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", later.Events), 'a');
+            later.Clock.UtcNow = DateTimeOffset.UtcNow;
+            Assert.IsTrue(later.Host.RecoverRuns().Ok);
+            Assert.IsTrue(later.Host.Tick().Ok);
+
+            Assert.AreEqual(
+                1, RunnerHostFixture.JournalCount(_root, runId, "\"type\":\"approval_"),
+                "the expiry decision is journaled exactly once across reloads");
+            Assert.AreEqual(
+                1, RunnerHostFixture.JournalCount(_root, runId, "\"type\":\"run_finished\""));
+            var snapshot = later.Host.Coordinator.Get(runId);
+            Assert.IsNotNull(snapshot);
+            Assert.AreEqual(RunState.Cancelled, snapshot!.State);
+        }
+
+        // A recovered wait still inside its deadline takes the normal human
+        // decision — the re-arm changes the expiry bookkeeping, never the
+        // approval path itself.
+        [Test]
+        public void RecoveredAwaitingApprovalInsideDeadlineCanBeApproved()
+        {
+            var live = NewFixture();
+            live.LoadSettings = () => OpWeaveSettingsLoader.Parse(
+                "{\"version\":2,\"approvalTimeoutMinutes\":60}");
+            live.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", live.Events), 'a');
+            var plan = AskPlan(WorkflowId, 'a');
+            var doc = AskDoc(WorkflowId);
+            var accepted = Accept(live, plan, doc);
+            Assert.IsTrue(accepted.Ok, "accept failed: " + Describe(accepted.Diagnostics));
+            var runId = accepted.Value!.RunId;
+
+            var fresh = NewFixture();
+            fresh.LoadSettings = live.LoadSettings;
+            fresh.Register(
+                new RunnerHostFixture.MarkerOperation("test.approval.marker", fresh.Events), 'a');
+            fresh.Clock.UtcNow = DateTimeOffset.UtcNow;
+            Assert.IsTrue(fresh.Host.RecoverRuns().Ok);
+
+            var approved = fresh.Host.Approvals.Approve(runId, plan.PlanHash);
+            Assert.IsTrue(approved.Ok, "approve failed: " + Describe(approved.Diagnostics));
+            Assert.AreEqual(RunState.Queued, approved.Value!.State);
+            Drive(fresh.Host, runId);
+            Assert.AreEqual(RunState.Succeeded, fresh.Host.Coordinator.StateOf(runId));
+            Assert.That(fresh.Events, Is.EqualTo(new[] { "execute:test.approval.marker" }));
         }
 
         // ── Non-interactive refusal: batchmode → OW-PERM-004 ─────────────

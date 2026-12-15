@@ -37,7 +37,12 @@ namespace OpWeave.Core.Model
     /// <c>fromPort</c> default <c>"next"</c> is always explicit. Members that carry
     /// no documented default — node <c>label</c>/<c>policy</c> and input
     /// <c>default</c> — are emitted only when present; explicit JSON null values
-    /// kept by the model stay <c>null</c> in the canonical form.
+    /// kept by the model stay <c>null</c> in the canonical form. Per the §A4
+    /// presence normalization (OD-08) an all-defaults <c>policy</c> — absent,
+    /// <c>{}</c> or every member explicitly null — is the same canonical state
+    /// and is never emitted, and the §A2 member-presence states (absent /
+    /// explicit null / explicit empty / non-empty) all normalize to the same
+    /// canonical bytes.
     /// </para>
     /// <para>
     /// <see cref="CanonicalText"/> is the document identity used by equality and GUI
@@ -165,7 +170,14 @@ namespace OpWeave.Core.Model
                     {
                         policy["maxAttempts"] = node.Policy.MaxAttempts;
                     }
-                    item["policy"] = policy;
+                    // SPEC §A4 (OD-08): an all-defaults policy — an empty {} or
+                    // every member explicitly null — is the same canonical
+                    // state as an absent "policy" member, so it is omitted
+                    // rather than emitted as an empty object.
+                    if (policy.Count != 0)
+                    {
+                        item["policy"] = policy;
+                    }
                 }
                 array.Add(item);
             }

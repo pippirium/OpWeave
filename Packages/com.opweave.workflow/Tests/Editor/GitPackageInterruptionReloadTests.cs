@@ -189,6 +189,12 @@ namespace OpWeave.UnityAdapter.Tests
         private static string LockBackupPath =>
             Path.Combine(BackupDir, "orig-packages-lock.json");
 
+        // Persistent evidence copies live outside both cleanup roots so the
+        // normal teardown still deletes the live probe while the exported
+        // Library tree retains what recovery actually saw.
+        private static string EvidenceRoot =>
+            Path.Combine(ProjectRoot, "Library", "OpWeaveGitInterruptEvidence");
+
         // The production Run Store root — the second root the
         // credential scan reads (read-only) to prove no credential
         // ever reached a persisted artifact anywhere.
@@ -1284,6 +1290,51 @@ namespace OpWeave.UnityAdapter.Tests
             return null;
         }
 
+        // ---------- evidence preservation ----------
+
+        // Observability only: copy the live probe and project snapshots
+        // before recovery assertions and before teardown cleanup. The copy
+        // never writes inside the probe root and never gates an assertion;
+        // a copy failure is logged in the test output instead of changing
+        // the scenario outcome.
+        private static void PreserveEvidence(
+            string label,
+            string? runId,
+            RunnerHostFixture? fixture = null,
+            RunRecoveryReport? report = null) =>
+            GitPackageReloadEvidence.Preserve(
+                EvidenceRoot,
+                ProbeDir,
+                StoreRoot,
+                BackupDir,
+                ManifestPath,
+                LockPath,
+                TestContext.CurrentContext.Test.Name,
+                label,
+                runId,
+                CredentialSecrets,
+                Crumb,
+                fixture,
+                report);
+
+        private static string? TryReadProbeRunId()
+        {
+            try
+            {
+                if (!File.Exists(StateFile))
+                {
+                    return null;
+                }
+                var text = EditorProcessHarness.ReadAllTextShared(StateFile);
+                var first = text.Split('\n').FirstOrDefault();
+                return string.IsNullOrEmpty(first) ? null : first.TrimEnd('\r');
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         // ---------- setUp / tearDown ----------
 
         // The T-W4.3-01 cleanup contract: the exclusion this process
@@ -1468,6 +1519,9 @@ namespace OpWeave.UnityAdapter.Tests
                 Crumb("teardown outcome unavailable: " + e.Message);
             }
             LogAssert.ignoreFailingMessages = true;
+            // Preserve the final pre-cleanup view on pass and failure
+            // alike before the nonce drop lets cleanup delete the probe.
+            PreserveEvidence("teardown-entry", TryReadProbeRunId());
             // The test is over — drop the live-state nonce so the
             // cleanup below really does reclaim the probe root.
             DisarmProbeNonce();
@@ -2302,6 +2356,21 @@ namespace OpWeave.UnityAdapter.Tests
                 // live host must stop ticking before the cut, or later
                 // records land past it (the T-W4.3-03 guard).
                 s_phase1Fixture?.Host.Uninstall();
+                // Uninstall stops ticks and the lifecycle flush, but the
+                // old domain's Console attribution and the §G4 captures'
+                // immediate-flush bindings are still volatile memory. The
+                // cut below rewinds the journal to the interruption point;
+                // a package-resolution error raised by the tamper or marker
+                // refresh is future relative to that point. Left bound, the
+                // capture can append it with the pre-cut NextSeq and flush it
+                // after the rewrite, manufacturing a seq gap the fresh domain
+                // then correctly refuses as OW-STORE-002. Detach only those
+                // volatile bindings — the real reload drops them anyway — so
+                // nothing after the cut can make such a future record durable.
+                // The manifest/lock/registered evidence rows themselves are
+                // unchanged.
+                ImportErrorCapture.BindStepLog(null, -1, null);
+                CompileErrorCapture.BindStepLog(null, -1, null, null);
                 s_phase1Fixture = null;
                 if (expectInstalled)
                 {
@@ -2364,7 +2433,9 @@ namespace OpWeave.UnityAdapter.Tests
                 fixture = new RunnerHostFixture(StoreRoot);
                 RegisterGitAddOps(fixture, issueAdd, recordToken);
                 fixture.Editor.IsCompiling = EditorApplication.isCompiling;
+                PreserveEvidence(phaseId + "-pre-recovery", runId);
                 var report = Recover(fixture);
+                PreserveEvidence(phaseId + "-post-recovery", runId, fixture, report);
                 Assert.IsTrue(report.ExclusionHeld);
                 var result = verify(fixture, runId, report);
                 fixture.Dispose();
@@ -3279,6 +3350,459 @@ namespace OpWeave.UnityAdapter.Tests
                     return PhaseResult.Pass();
                 });
             AssertPhase(after, "phase-2");
+        }
+    }
+
+    // Observability-only evidence capture shared by the two git-package
+    // reload fixtures. It writes only beneath the suite's evidence root,
+    // uses shared reads for live files, and records copy failures in the
+    // artifact instead of asserting a different product outcome.
+    internal static class GitPackageReloadEvidence
+    {
+        private static readonly UTF8Encoding s_evidenceUtf8 = new UTF8Encoding(false);
+
+        internal static void Preserve(
+            string evidenceRoot,
+            string probeDir,
+            string storeRoot,
+            string backupDir,
+            string manifestPath,
+            string lockPath,
+            string testName,
+            string label,
+            string? runId,
+            IEnumerable<string> redactions,
+            Action<string> log,
+            RunnerHostFixture? fixture = null,
+            RunRecoveryReport? report = null)
+        {
+            var redactionList = redactions
+                .Where(r => !string.IsNullOrEmpty(r))
+                .OrderByDescending(r => r.Length)
+                .ToList();
+            try
+            {
+                Directory.CreateDirectory(evidenceRoot);
+                var artifactDir = AllocateArtifactDir(
+                    evidenceRoot, testName, label, runId);
+                var status = new List<string>();
+                CopyTree(
+                    probeDir, Path.Combine(artifactDir, "probe"),
+                    redactionList, status);
+                CopyTree(
+                    backupDir, Path.Combine(artifactDir, "backup"),
+                    redactionList, status);
+                CopyFile(
+                    manifestPath,
+                    Path.Combine(artifactDir, "manifest.current.json"),
+                    redactionList, status);
+                CopyFile(
+                    lockPath,
+                    Path.Combine(artifactDir, "packages-lock.current.json"),
+                    redactionList, status);
+                if (report is not null && runId is not null)
+                {
+                    try
+                    {
+                        WriteRecoveryReport(
+                            artifactDir, storeRoot, testName, label, runId,
+                            fixture, report, redactionList);
+                        status.Add("wrote|recovery-report.json");
+                    }
+                    catch (Exception e)
+                    {
+                        status.Add(
+                            "write-failed|recovery-report.json|" +
+                            e.GetType().Name + "|" +
+                            Redact(e.Message, redactionList));
+                    }
+                }
+                File.WriteAllText(
+                    Path.Combine(artifactDir, "copy-status.txt"),
+                    string.Join("\n", status) + "\n",
+                    s_evidenceUtf8);
+                LogPreserved(log, artifactDir, testName, label, report);
+            }
+            catch (Exception e)
+            {
+                SafeLog(
+                    log,
+                    "evidence preservation failed for \"" + testName +
+                    "\" at \"" + label + "\": " + e.GetType().Name +
+                    ": " + Redact(e.Message, redactionList));
+            }
+        }
+
+        private static string AllocateArtifactDir(
+            string evidenceRoot, string testName, string label, string? runId)
+        {
+            var baseName =
+                ArtifactPart(testName) + "__" + ArtifactPart(label) + "__" +
+                ArtifactPart(runId ?? "unknown-run");
+            if (baseName.Length > 160)
+            {
+                baseName = baseName.Substring(0, 160);
+            }
+            for (var suffix = 0; ; suffix++)
+            {
+                var candidate = Path.Combine(
+                    evidenceRoot,
+                    baseName + (suffix == 0 ? "" : "__" + suffix));
+                if (!Directory.Exists(candidate))
+                {
+                    Directory.CreateDirectory(candidate);
+                    return candidate;
+                }
+            }
+        }
+
+        private static string ArtifactPart(string value)
+        {
+            var chars = value
+                .Select(c => char.IsLetterOrDigit(c) ||
+                    c == '.' || c == '-' || c == '_' ? c : '_')
+                .ToArray();
+            return chars.Length == 0 ? "unknown" : new string(chars);
+        }
+
+        private static void CopyTree(
+            string sourceDir,
+            string destinationDir,
+            IReadOnlyList<string> redactions,
+            List<string> status)
+        {
+            if (!Directory.Exists(sourceDir))
+            {
+                status.Add("missing-dir|" + sourceDir);
+                return;
+            }
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(
+                    sourceDir, "*", SearchOption.AllDirectories);
+            }
+            catch (Exception e)
+            {
+                status.Add(
+                    "enumerate-failed|" + sourceDir + "|" +
+                    e.GetType().Name + "|" + Redact(e.Message, redactions));
+                return;
+            }
+            foreach (var source in files)
+            {
+                var relative = Path.GetRelativePath(sourceDir, source);
+                CopyFile(
+                    source,
+                    Path.Combine(destinationDir, relative),
+                    redactions,
+                    status);
+            }
+        }
+
+        // Every live file these fixtures copy is UTF-8 text (JSON, NDJSON,
+        // flags or the empty coordinator.lock). Reads go through the shared
+        // test harness mode so observation cannot deny the store's append or
+        // atomic replace; the only transformation is credential redaction.
+        private static void CopyFile(
+            string source,
+            string destination,
+            IReadOnlyList<string> redactions,
+            List<string> status)
+        {
+            if (!File.Exists(source))
+            {
+                status.Add("missing-file|" + source);
+                return;
+            }
+            try
+            {
+                var original = EditorProcessHarness.ReadAllTextShared(source);
+                var redacted = Redact(original, redactions);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.WriteAllText(destination, redacted, s_evidenceUtf8);
+                status.Add(
+                    "copied|" + source +
+                    "|utf8-bytes=" + s_evidenceUtf8.GetByteCount(original) +
+                    "|sha256-original=" + Sha256Hex(original) +
+                    "|redacted=" + (redacted == original ? "no" : "yes"));
+            }
+            catch (Exception e)
+            {
+                status.Add(
+                    "copy-failed|" + source + "|" + e.GetType().Name +
+                    "|" + Redact(e.Message, redactions));
+            }
+        }
+
+        private static void WriteRecoveryReport(
+            string artifactDir,
+            string storeRoot,
+            string testName,
+            string label,
+            string runId,
+            RunnerHostFixture? fixture,
+            RunRecoveryReport report,
+            IReadOnlyList<string> redactions)
+        {
+            RunState? coordinatorState = null;
+            if (fixture is not null)
+            {
+                coordinatorState = fixture.Host.Coordinator.StateOf(runId);
+            }
+
+            var journalPath = RunnerHostFixture.JournalPath(storeRoot, runId);
+            var journalExists = File.Exists(journalPath);
+            var journalRead = false;
+            var journalTerminated = false;
+            var journalText = "";
+            var journalLines = Array.Empty<string>();
+            string? journalError = null;
+            if (journalExists)
+            {
+                try
+                {
+                    journalText = EditorProcessHarness.ReadAllTextShared(journalPath);
+                    journalLines = SplitLinesPreservingTail(
+                        journalText, out journalTerminated);
+                    journalRead = true;
+                }
+                catch (Exception e)
+                {
+                    journalError = e.GetType().Name + ": " + e.Message;
+                }
+            }
+
+            var stepNeedsReviewCount = CountLinesWithAll(
+                journalLines, "\"type\":\"step_needs_review\"", "\"step\":0");
+            var runResumedCount = CountLinesWithAll(
+                journalLines, "\"type\":\"run_resumed\"");
+            var stepStartedCount = CountLinesWithAll(
+                journalLines, "\"type\":\"step_started\"", "\"step\":0");
+            var storeIntegrityCount = report.Diagnostics.Count(
+                d => d.Code == "OW-STORE-002");
+            var driverResumeCount = report.Diagnostics.Count(
+                d => d.Code == "OW-RUN-011");
+
+            var body = new JObject
+            {
+                ["capturedAtUtc"] = DateTimeOffset.UtcNow.ToString(
+                    "O", System.Globalization.CultureInfo.InvariantCulture),
+                ["test"] = testName,
+                ["phase"] = label,
+                ["runId"] = runId,
+                ["exclusionHeld"] = report.ExclusionHeld,
+                ["owStore002DiagnosticCount"] = storeIntegrityCount,
+                ["owRun011DiagnosticCount"] = driverResumeCount,
+                ["needsReviewProvenanceHint"] = NeedsReviewProvenanceHint(
+                    coordinatorState, stepNeedsReviewCount, storeIntegrityCount),
+            };
+            if (coordinatorState is { } state)
+            {
+                body["coordinatorState"] = state.ToString();
+            }
+
+            var runs = new JArray();
+            foreach (var run in report.Runs)
+            {
+                var row = new JObject
+                {
+                    ["runId"] = run.RunId,
+                    ["outcome"] = run.Outcome.ToString(),
+                };
+                if (run.State is { } runState)
+                {
+                    row["state"] = runState.ToString();
+                }
+                runs.Add(row);
+            }
+            body["runs"] = runs;
+
+            var diagnostics = new JArray();
+            foreach (var diagnostic in report.Diagnostics)
+            {
+                diagnostics.Add(DiagnosticJson(diagnostic, redactions));
+            }
+            body["diagnostics"] = diagnostics;
+
+            var journal = new JObject
+            {
+                ["relativePath"] = "probe/run-root/Runs/" + runId + "/journal.ndjson",
+                ["exists"] = journalExists,
+                ["read"] = journalRead,
+                ["stepStartedStep0Count"] = stepStartedCount,
+                ["stepNeedsReviewStep0Count"] = stepNeedsReviewCount,
+                ["runResumedCount"] = runResumedCount,
+            };
+            if (journalRead)
+            {
+                journal["terminatedWithNewline"] = journalTerminated;
+                journal["utf8ByteCount"] = s_evidenceUtf8.GetByteCount(journalText);
+                journal["sha256Original"] = Sha256Hex(journalText);
+                journal["lineCount"] = journalLines.Length;
+                journal["lines"] = new JArray(
+                    journalLines.Select(line => Redact(line, redactions)));
+            }
+            AddString(journal, "readError", journalError, redactions);
+            body["journal"] = journal;
+
+            File.WriteAllText(
+                Path.Combine(artifactDir, "recovery-report.json"),
+                body.ToString(Newtonsoft.Json.Formatting.Indented) + "\n",
+                s_evidenceUtf8);
+        }
+
+        private static JObject DiagnosticJson(
+            Diagnostic diagnostic, IReadOnlyList<string> redactions)
+        {
+            var body = new JObject
+            {
+                ["code"] = diagnostic.Code,
+                ["severity"] = diagnostic.Severity.ToString(),
+                ["message"] = Redact(diagnostic.Message, redactions),
+                ["retryable"] = diagnostic.Retryable,
+            };
+            AddString(body, "nodeId", diagnostic.NodeId, redactions);
+            AddString(body, "port", diagnostic.Port, redactions);
+            AddString(body, "jsonPath", diagnostic.JsonPath, redactions);
+            AddString(body, "hint", diagnostic.Hint, redactions);
+            return body;
+        }
+
+        private static void AddString(
+            JObject body, string name, string? value,
+            IReadOnlyList<string> redactions)
+        {
+            if (value is not null)
+            {
+                body[name] = Redact(value, redactions);
+            }
+        }
+
+        // A provenance hint only — the raw report, journal and store copies
+        // are the evidence. A driver-decided §F5 NeedsReview is the case
+        // whose step_needs_review record exists after recovery; NeedsReview
+        // without that record plus OW-STORE-002 is the pre-driver integrity
+        // candidate the broad-run diagnosis must distinguish.
+        private static string NeedsReviewProvenanceHint(
+            RunState? coordinatorState,
+            int stepNeedsReviewCount,
+            int storeIntegrityCount)
+        {
+            if (coordinatorState != RunState.NeedsReview)
+            {
+                return "not-needs-review";
+            }
+            if (stepNeedsReviewCount > 0)
+            {
+                return "driver-decided-needs-review-evidence-present";
+            }
+            if (storeIntegrityCount > 0)
+            {
+                return "pre-driver-integrity-needs-review-candidate";
+            }
+            return "needs-review-provenance-indeterminate";
+        }
+
+        private static string[] SplitLinesPreservingTail(
+            string text, out bool terminatedWithNewline)
+        {
+            terminatedWithNewline = text.EndsWith("\n", StringComparison.Ordinal);
+            if (text.Length == 0)
+            {
+                return Array.Empty<string>();
+            }
+            var segments = text.Split('\n');
+            var count = terminatedWithNewline
+                ? segments.Length - 1
+                : segments.Length;
+            var lines = new string[count];
+            Array.Copy(segments, lines, count);
+            return lines;
+        }
+
+        private static int CountLinesWithAll(
+            IEnumerable<string> lines, params string[] fragments)
+        {
+            var count = 0;
+            foreach (var line in lines)
+            {
+                var all = true;
+                foreach (var fragment in fragments)
+                {
+                    all &= line.Contains(fragment, StringComparison.Ordinal);
+                }
+                if (all)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static string Redact(
+            string text, IReadOnlyList<string> redactions)
+        {
+            var redacted = text;
+            foreach (var secret in redactions)
+            {
+                redacted = redacted.Replace(
+                    secret, "<redacted-git-credential>",
+                    StringComparison.Ordinal);
+            }
+            return redacted;
+        }
+
+        private static string Sha256Hex(string text)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                var hash = sha.ComputeHash(s_evidenceUtf8.GetBytes(text));
+                var hex = new StringBuilder(hash.Length * 2);
+                foreach (var b in hash)
+                {
+                    hex.Append(b.ToString("x2"));
+                }
+                return hex.ToString();
+            }
+        }
+
+        private static void LogPreserved(
+            Action<string> log,
+            string artifactDir,
+            string testName,
+            string label,
+            RunRecoveryReport? report)
+        {
+            var detail = "";
+            if (report is not null)
+            {
+                var runs = string.Join(",", report.Runs.Select(
+                    r => r.RunId + ":" + r.Outcome + ":" +
+                        (r.State?.ToString() ?? "<no-state>")));
+                var diagnostics = string.Join(",", report.Diagnostics.Select(
+                    d => d.Code + "/" + d.Severity));
+                detail =
+                    "; recovery-runs=" + (runs.Length == 0 ? "<none>" : runs) +
+                    "; recovery-diagnostics=" +
+                    (diagnostics.Length == 0 ? "<none>" : diagnostics);
+            }
+            SafeLog(
+                log,
+                "evidence preserved for \"" + testName + "\" at \"" +
+                artifactDir + "\" (" + label + detail + ")");
+        }
+
+        private static void SafeLog(Action<string> log, string message)
+        {
+            try
+            {
+                log(message);
+            }
+            catch (Exception)
+            {
+                // Evidence logging must never change the test outcome.
+            }
         }
     }
 

@@ -55,8 +55,10 @@ namespace OpWeave.Core.Persistence
     /// <para><b>lock.json.</b> Every read, verification and update of
     /// lock.json goes through this object's held critical section
     /// (<see cref="ReadState"/>, <see cref="WriteState"/>, <see cref="Release"/>):
-    /// updates are a same-directory temp file fsync'd and atomically
-    /// replaced (SPEC §F3 item 2). <see cref="Release"/> empties lock.json
+    /// updates are a same-directory temp file fsync'd and published by the
+    /// durable rename (SPEC §F3 item 2 plus the T-W1.7-10 directory-entry
+    /// durability — the recorded owner state is the §F4 recovery input and
+    /// is never merely visible). <see cref="Release"/> empties lock.json
     /// (zero-length) before dropping the OS handle. <see cref="Dispose"/>
     /// drops only the handle — the recorded state deliberately survives for
     /// the SPEC §F4 recovery engine, the same residue an abnormal
@@ -684,13 +686,25 @@ namespace OpWeave.Core.Persistence
             }
         }
 
-        // SPEC §F3 item 2: a temp file in the same directory is fsync'd, then
-        // atomically moved over lock.json, so a crash leaves the old or the
-        // new content — never a torn file. The replace step retries the
+        // Internal test seam for the durable lock.json publish — the same
+        // convention as FileRunStore's TombstonePublishStep: when set it
+        // replaces the real DurableRename.Move call inside
+        // ReplaceAtomically, so tests record the publish's ordering
+        // against the held OS exclusion and inject a publish failure
+        // deterministically; a conforming seam forwards to
+        // DurableRename.Move. Production callers leave it null.
+        internal Action<string, string>? StatePublishStep { get; set; }
+
+        // SPEC §F3 item 2: a temp file in the same directory is fsync'd,
+        // then atomically moved over lock.json, so a crash leaves the old
+        // or the new content — never a torn file. lock.json is the §F4
+        // recovery state, so the publish itself is the durable rename:
+        // the directory entry — not only the file contents — is durable
+        // when the call returns (T-W1.7-10). The publish step retries the
         // bounded transient Win32 sharing failures an external reader
         // (indexer, virus scanner) causes while it briefly holds a file —
         // the same failures FileRunStore handles.
-        private static void ReplaceAtomically(string path, byte[] bytes)
+        private void ReplaceAtomically(string path, byte[] bytes)
         {
             var temp = path + TempSuffix;
             using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -702,13 +716,13 @@ namespace OpWeave.Core.Persistence
             {
                 try
                 {
-                    if (File.Exists(path))
+                    if (StatePublishStep is { } publish)
                     {
-                        File.Replace(temp, path, null);
+                        publish(temp, path);
                     }
                     else
                     {
-                        File.Move(temp, path);
+                        DurableRename.Move(temp, path);
                     }
                     return;
                 }

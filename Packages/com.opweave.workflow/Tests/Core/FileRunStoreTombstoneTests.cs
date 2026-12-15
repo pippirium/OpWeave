@@ -158,6 +158,56 @@ namespace OpWeave.Core.Tests
             int? step = null, int? attempt = null) =>
             new JournalRecord(seq, Ts, Session, type, step, attempt, Json(dataJson));
 
+        // T-W4.4-03 fixtures: a journal ending at a cancellation
+        // decision record — the crash residue between the decision and
+        // the terminal run_finished. The fold already reports terminal
+        // Cancelled while RunSnapshot.Ended stays false — an unfinished
+        // Run under SPEC §F8. approval_rejected is journaled only
+        // before run_started, on an AwaitingApproval Run.
+        private string UnendedApprovalRejectedRun(FileRunStore store)
+        {
+            var runId = Identifiers.NewRunId();
+            Assert.IsTrue(store.CreateRun(runId, Plan(approvalCount: 1), Doc()).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(2, JournalRecordType.ApprovalRejected,
+                    "{\"approver\":\"h\",\"reason\":\"denied\"}"),
+                Durability.Flushed).Ok);
+            return runId;
+        }
+
+        // The started-Run counterpart: run_started, step_started,
+        // step_needs_review, review_resolved{abort} — and no
+        // run_finished.
+        private string UnendedReviewAbortedRun(FileRunStore store)
+        {
+            var runId = Identifiers.NewRunId();
+            Assert.IsTrue(store.CreateRun(runId, Plan(), Doc()).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(2, JournalRecordType.RunStarted, "{}"), Durability.Flushed).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(3, JournalRecordType.StepStarted, "{}", step: 0, attempt: 1),
+                Durability.Flushed).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(4, JournalRecordType.StepNeedsReview, "{}", step: 0),
+                Durability.Flushed).Ok);
+            Assert.IsTrue(store.Append(runId,
+                Record(5, JournalRecordType.ReviewResolved, "{\"decision\":\"abort\"}"),
+                Durability.Flushed).Ok);
+            return runId;
+        }
+
+        // Fixture proof the residue is T-W4.4-03's: terminal folded
+        // state without the end marker.
+        private static void AssertUnendedCancelled(FileRunStore store, string runId)
+        {
+            var boundary = store.Load(runId);
+            Assert.IsTrue(boundary.Ok, "the residue still loads");
+            Assert.AreEqual(RunState.Cancelled, boundary.Value!.State,
+                "the journaled decision already folds terminal Cancelled");
+            Assert.IsFalse(boundary.Value!.Ended,
+                "run_finished never landed — the Run is unfinished (SPEC §F8)");
+        }
+
         // A Run journalled to a terminal §E1 state — the only kind the
         // §F8/SG-16 delete may ever remove.
         private string FinishedRun(FileRunStore store, string state = "succeeded")
@@ -957,6 +1007,89 @@ namespace OpWeave.Core.Tests
                 "no tombstone was ever committed");
             Assert.AreEqual(RunState.Queued, store.Load(queued).Value!.State);
             Assert.AreEqual(RunState.AwaitingApproval, store.Load(awaiting).Value!.State);
+        }
+
+        // SPEC §F8 (T-W4.4-03): a Run is finished only when its journal
+        // folded the terminal run_finished record — RunSnapshot.Ended.
+        // A crash between the approval_rejected decision and
+        // run_finished leaves a journal folding terminal Cancelled
+        // without the marker; Delete refuses it OW-STORE-001 exactly as
+        // it refuses a Queued Run, touching nothing.
+        [Test]
+        public void UnendedApprovalRejectedRunIsNeverDeleted()
+        {
+            var store = Store();
+            var runId = UnendedApprovalRejectedRun(store);
+            AssertUnendedCancelled(store, runId);
+            var journalBefore = File.ReadAllBytes(JournalPath(runId));
+            var indexBefore = File.ReadAllBytes(IndexPath());
+
+            var deleted = store.Delete(runId);
+
+            Assert.IsFalse(deleted.Ok);
+            AssertCode(deleted.Diagnostics, "OW-STORE-001");
+            CollectionAssert.AreEqual(
+                journalBefore, File.ReadAllBytes(JournalPath(runId)),
+                "the refused Run's journal is untouched");
+            CollectionAssert.AreEqual(
+                indexBefore, File.ReadAllBytes(IndexPath()),
+                "the refused Run's index entry is untouched");
+            Assert.IsFalse(File.Exists(TombstonePath()),
+                "no tombstone was committed");
+            Assert.IsTrue(Directory.Exists(RunDir(runId)));
+            AssertUnendedCancelled(store, runId);
+        }
+
+        // The started-Run variant of the same residue — a
+        // review_resolved{abort} decision durable without the terminal
+        // record.
+        [Test]
+        public void UnendedReviewAbortedRunIsNeverDeleted()
+        {
+            var store = Store();
+            var runId = UnendedReviewAbortedRun(store);
+            AssertUnendedCancelled(store, runId);
+            var journalBefore = File.ReadAllBytes(JournalPath(runId));
+            var indexBefore = File.ReadAllBytes(IndexPath());
+
+            var deleted = store.Delete(runId);
+
+            Assert.IsFalse(deleted.Ok);
+            AssertCode(deleted.Diagnostics, "OW-STORE-001");
+            CollectionAssert.AreEqual(
+                journalBefore, File.ReadAllBytes(JournalPath(runId)),
+                "the refused Run's journal is untouched");
+            CollectionAssert.AreEqual(
+                indexBefore, File.ReadAllBytes(IndexPath()),
+                "the refused Run's index entry is untouched");
+            Assert.IsFalse(File.Exists(TombstonePath()),
+                "no tombstone was committed");
+            Assert.IsTrue(Directory.Exists(RunDir(runId)));
+            AssertUnendedCancelled(store, runId);
+        }
+
+        // The positive half of the same guard: an ended cancelled Run —
+        // decision and terminal record both journaled — is deleted
+        // through the normal tombstone path.
+        [Test]
+        public void EndedCancelledRunIsStillDeleted()
+        {
+            var store = Store();
+            var runId = FinishedRun(store, "cancelled");
+            var boundary = store.Load(runId);
+            Assert.IsTrue(boundary.Ok);
+            Assert.AreEqual(RunState.Cancelled, boundary.Value!.State);
+            Assert.IsTrue(boundary.Value!.Ended,
+                "the terminal run_finished record folded");
+
+            var deleted = store.Delete(runId);
+
+            Assert.IsTrue(deleted.Ok,
+                "Delete failed: " + string.Join(
+                    ";", deleted.Diagnostics.Select(d => d.Code + " " + d.Message)));
+            Assert.IsFalse(Directory.Exists(RunDir(runId)));
+            Assert.AreEqual(1, TombstoneLines().Length);
+            AssertOwStore003(store.Load(runId));
         }
 
         // SG-16: a tombstoned runId is never reused — the create is

@@ -7,6 +7,9 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
 using OpWeave.Core.Migration;
+using OpWeave.Core.Model;
+using OpWeave.Core.Operations;
+using OpWeave.Core.Registry;
 
 namespace OpWeave.Core.Tests
 {
@@ -766,5 +769,188 @@ namespace OpWeave.Core.Tests
             AssertSingleDiagnostic(result, ErrorCodes.OW_WF_007);
             Assert.AreEqual("n1", result.Diagnostics[0].NodeId);
         }
+
+        // ── SPEC §A2 member presence (OD-08) meets §A7 ───────────────────────
+
+        // The migration layer is token-level and never rewrites member
+        // presence: a document whose P2 members carry explicit-null and
+        // explicit-empty states passes through untouched, and the migrated
+        // text still decodes with the same presence states.
+        [Test]
+        public void PresenceStatesSurviveMigrationPassThrough()
+        {
+            var input = Doc(@"{
+  ""schemaVersion"": ""1.0"",
+  ""id"": ""example.presence"",
+  ""title"": null,
+  ""tags"": [],
+  ""inputs"": null,
+  ""nodes"": [
+    { ""id"": ""start"", ""operation"": ""core.start"", ""version"": 1,
+      ""parameters"": null, ""label"": null, ""policy"": {} }
+  ],
+  ""controlEdges"": [],
+  ""dataEdges"": null,
+  ""layout"": null
+}");
+            var snapshot = CanonicalJson.Serialize(input);
+
+            var result = WorkflowMigrator.Migrate(
+                input, Array.Empty<IWorkflowMigration>(), StartOnlyCatalog());
+
+            Assert.IsTrue(result.Ok, Describe(result.Diagnostics));
+            var migrated = result.Value!.Document;
+            Assert.AreEqual(JTokenType.Null, migrated["title"]!.Type);
+            Assert.AreEqual(0, ((JArray)migrated["tags"]!).Count);
+            Assert.AreEqual(JTokenType.Null, migrated["inputs"]!.Type);
+            Assert.AreEqual(JTokenType.Null, migrated["dataEdges"]!.Type);
+            Assert.AreEqual(JTokenType.Null, migrated["layout"]!.Type);
+            Assert.AreEqual(snapshot, CanonicalJson.Serialize(input),
+                "the caller's input document must not be mutated");
+
+            var node = (JObject)((JArray)migrated["nodes"]!)[0]!;
+            Assert.AreEqual(JTokenType.Null, node["parameters"]!.Type);
+            Assert.AreEqual(JTokenType.Null, node["label"]!.Type);
+            Assert.AreEqual(0, ((JObject)node["policy"]!).Count);
+
+            // The migrated text decodes with the same §A2 presence states.
+            var read = WorkflowSerializer.Read(CanonicalJson.Serialize(migrated));
+            Assert.IsTrue(read.Ok, Describe(read.Diagnostics));
+            var document = read.Value!;
+            Assert.AreEqual(MemberPresence.Null, document.TitlePresence);
+            Assert.AreEqual(MemberPresence.Present, document.TagsPresence);
+            Assert.AreEqual(MemberPresence.Null, document.InputsPresence);
+            Assert.AreEqual(MemberPresence.Null, document.DataEdgesPresence);
+            Assert.AreEqual(MemberPresence.Null, document.LayoutPresence);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].ParametersPresence);
+            Assert.AreEqual(MemberPresence.Null, document.Nodes[0].LabelPresence);
+        }
+
+        // ── Production catalog projection (T-W5.3-25) ─────────────────────
+
+        private sealed class MigratingOperation : IOperation, IOperationMigration,
+            IOperationMigrationPortRenames
+        {
+            internal MigratingOperation(
+                OperationDescriptor descriptor,
+                int fromVersion,
+                IReadOnlyList<OperationPortRename> renames)
+            {
+                Descriptor = descriptor;
+                FromVersion = fromVersion;
+                PortRenames = renames;
+            }
+
+            public OperationDescriptor Descriptor { get; }
+            public int FromVersion { get; }
+            public IReadOnlyList<OperationPortRename> PortRenames { get; }
+            public void Migrate(JObject node) { }
+            public IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx) =>
+                Array.Empty<Diagnostic>();
+            public PreflightResult Preflight(StepContext ctx) =>
+                throw new NotSupportedException();
+            public StepResult Execute(StepContext ctx) => throw new NotSupportedException();
+            public StepResult Poll(StepContext ctx) => throw new NotSupportedException();
+            public ReconcileResult Reconcile(StepContext ctx, JsonValue snapshot) =>
+                throw new NotSupportedException();
+            public void Cancel(StepContext ctx) => throw new NotSupportedException();
+        }
+
+        private static RegisteredOperation Registered(
+            IOperation implementation, char hashSeed) =>
+            new RegisteredOperation(
+                implementation.Descriptor,
+                OperationOrigin.Custom,
+                "OpWeave.Core.Tests",
+                null,
+                new string(hashSeed, 64),
+                new string((char)(hashSeed + 1), 64))
+            {
+                Implementation = implementation,
+            };
+
+        private static RegistrySnapshot SnapshotOf(
+            params RegisteredOperation[] operations) =>
+            new RegistrySnapshot(
+                "reg_01J00000000000000000000000",
+                new string('f', 64),
+                operations,
+                DescriptorTestFixtures.CreateRegistry(),
+                Array.Empty<RegistryChange>(),
+                Array.Empty<TypeRegistryFailure>());
+
+        [Test]
+        public void ProductionCatalog_ProjectsDescriptorPortInventory()
+        {
+            var v1 = new MigratingOperation(
+                Op.Define("test.catalog.op", 1)
+                    .Summary("catalog fixture v1")
+                    .Input("oldIn", "core.String", required: false)
+                    .Output("oldOut", "core.String")
+                    .Build(),
+                0,
+                Array.Empty<OperationPortRename>());
+            var v2 = new MigratingOperation(
+                Op.Define("test.catalog.op", 2)
+                    .Summary("catalog fixture v2")
+                    .Input("newIn", "core.String", required: false)
+                    .Output("newOut", "core.String")
+                    .Build(),
+                1,
+                Array.Empty<OperationPortRename>());
+
+            var entries = new OperationMigrationCatalog(SnapshotOf(
+                Registered(v1, 'a'), Registered(v2, 'c'))).RegisteredVersions("test.catalog.op");
+
+            Assert.IsNotNull(entries);
+            Assert.AreEqual(2, entries!.Count);
+            CollectionAssert.AreEqual(new[] { "oldIn" }, entries[0].Ports!.Inputs);
+            CollectionAssert.AreEqual(new[] { "oldOut" }, entries[0].Ports!.Outputs);
+            CollectionAssert.AreEqual(new[] { "next" }, entries[0].Ports!.Controls);
+            CollectionAssert.AreEqual(new[] { "newIn" }, entries[1].Ports!.Inputs);
+            CollectionAssert.AreEqual(new[] { "newOut" }, entries[1].Ports!.Outputs);
+        }
+
+        [Test]
+        public void ProductionCatalog_ContradictoryRenameFailsClosed()
+        {
+            var v1 = new MigratingOperation(
+                Op.Define("test.catalog.contradictory", 1)
+                    .Summary("catalog fixture v1")
+                    .Input("actualIn", "core.String", required: false)
+                    .Output("actualOut", "core.String")
+                    .Build(),
+                0,
+                Array.Empty<OperationPortRename>());
+            var v2 = new MigratingOperation(
+                Op.Define("test.catalog.contradictory", 2)
+                    .Summary("catalog fixture v2")
+                    .Input("renamedIn", "core.String", required: false)
+                    .Output("actualOut", "core.String")
+                    .Build(),
+                1,
+                new[]
+                {
+                    new OperationPortRename(
+                        OperationPortKind.Input, "neverDeclared", "renamedIn"),
+                });
+            var input = Doc(@"{
+  ""schemaVersion"": ""1.0"",
+  ""id"": ""example.production-catalog"",
+  ""nodes"": [
+    { ""id"": ""n1"", ""operation"": ""test.catalog.contradictory"", ""version"": 1 }
+  ],
+  ""controlEdges"": []
+}");
+
+            var result = WorkflowMigrator.Migrate(
+                input,
+                Array.Empty<IWorkflowMigration>(),
+                new OperationMigrationCatalog(SnapshotOf(
+                    Registered(v1, 'a'), Registered(v2, 'c'))));
+
+            AssertSingleDiagnostic(result, ErrorCodes.OW_WF_007);
+        }
+
     }
 }

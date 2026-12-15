@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.2** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
+OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.3** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
 
 ## Windows v1 の機能
 
@@ -19,10 +19,10 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 ## 動作要件
 
 - **OS:** Windows 11 x64
-- **検証済み Unity Editor:** 6000.5.11f1
+- **検証済み Unity Editor:** 6000.0.67f1 および 6000.5.11f1
 - **パッケージマニフェストの下限:** Unity `6000.0`
 - **Graph Toolkit オーサリング UI:** Unity 6000.5 以降。検証済み構成は 6000.5.11f1
-- **互換性検証:** Unity 6000.0.85f1 は Graph Toolkit 以外のパッケージ面のみを対象
+- **Editor レーン:** Unity 6000.0.67f1 は従来型エディタを使用し、Graph Toolkit オーサリングは Unity 6000.5.11f1 で検証済みです。
 - macOS / Linux は **v1 では未サポート**です(既知の制限を参照)。
 
 マニフェストの下限はコンパイル下限であり、検証済みサポート対象ではありません。Unity 6000.0 で Graph Toolkit GUI 機能がサポートされると扱わないでください。
@@ -36,7 +36,7 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 3. 次を入力:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
    ```
 
 依存パッケージ(`com.unity.nuget.newtonsoft-json`、`com.unity.nuget.mono-cecil`)は Unity レジストリから自動的に解決されます。
@@ -48,6 +48,7 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 前回のリリースも次の URL でインストールできます。
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.0
 ```
@@ -108,6 +109,16 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON スキーマ、サンプルワークフロー、テンプレート(Unity が無視するフォルダ) |
 | `Tests` | パッケージのテストアセンブリと、テスト専用の同梱プラグイン |
 
+## 0.1.3 の変更
+
+0.1.3 では Editor プロセスをまたぐ復旧の安全性を高めました。
+
+- コンパイル復旧では完了を示す永続的な証拠を要求し、不確かな状態は人が判断できる NeedsReview に移します。
+- 復旧時に記録済み環境を検証し、期待値と異なる場合は安全側に停止します。
+- Windows 11 x64 と Unity 6000.0.67f1 / 6000.5.11f1 で検証済みです。Graph Toolkit オーサリングは 6000.5 レーンでサポートします。
+
+既知の制限と延期事項は docs/releases/v0.1.3.md を参照してください。
+
 ## 0.1.2 の変更
 
 バージョン 0.1.2 は後方互換のパッチリリースです。
@@ -139,7 +150,8 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 
 | バージョン | 状態 | 内容 |
 | --- | --- | --- |
-| 0.1.2 | 現在の公開リリース | 安全な JSON 保存ロック、設定書き込み再試行、破棄オブジェクト/削除アセット修正、Prefab Unpack 証拠の安全性、不正 graph-carrier 診断、Unity 6000.0 互換性検証 |
+| 0.1.3 | 現在の公開リリース | Editor プロセス境界をまたぐ復旧の安全性、環境検証のフェイルクローズ、2つのEditorでの受入検証 |
+| 0.1.2 | 旧公開リリース | 安全な JSON 保存ロック、設定書き込み再試行、破棄オブジェクト/削除アセット修正、Prefab Unpack 証拠の安全性、不正 graph-carrier 診断、Unity 6000.0 互換性検証 |
 | 0.1.1 | 以前の公開リリース | Project Browser でのグラフ作成、Runner lock 引き継ぎ修正、Preflight 未確定入力修正、安定性・受入改善 |
 | 0.1.0 | 以前の公開リリース | 初回の Windows v1 公開パッケージ移行 |
 
@@ -157,4 +169,4 @@ OpWeave 自体のコードと文書は [Apache License, Version 2.0](LICENSE)。
 
 ## 出所(Provenance)
 
-バージョン `0.1.2` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、受入済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。Stage A-D 受入証跡はそこに記録)。`0.1.2` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。
+バージョン `0.1.3` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、受入済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。受入証跡は記録済みのマニフェストハッシュで識別)。`0.1.3` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。

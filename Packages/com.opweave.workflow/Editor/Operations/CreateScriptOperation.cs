@@ -224,6 +224,12 @@ namespace OpWeave.Operations
                 return StepResult.Failed(guarded);
             }
 
+            // The §G4 causality record: the .cs write provably induces a
+            // script compile, so the window is registered before the file
+            // is written — it outlives this Immediate step and closes when
+            // the induced compile cycle is observed complete
+            // (BusyAttribution), or when the step/Run ends first.
+            BusyAttribution.Begin(BusyAttribution.Kind.ScriptWrite, new[] { inputs.Path });
             File.WriteAllText(inputs.Physical!, inputs.Content, ScriptTemplates.Encoding);
             AssetDatabase.ImportAsset(inputs.Path, ImportAssetOptions.ForceSynchronousImport);
             var script = AssetDatabase.LoadAssetAtPath<MonoScript>(inputs.Path);

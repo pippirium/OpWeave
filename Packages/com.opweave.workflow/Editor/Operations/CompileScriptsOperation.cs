@@ -58,7 +58,7 @@ namespace OpWeave.Operations
     /// </para>
     /// </remarks>
     [OpWeaveOperation(OperationId, 1)]
-    public sealed class CompileScriptsOperation : OperationBase
+    public sealed class CompileScriptsOperation : OperationBase, ITimeoutNeedsReview
     {
         /// <summary>The Operation ID this instance registers under.</summary>
         public const string OperationId = "unity.script.compile";
@@ -166,6 +166,24 @@ namespace OpWeave.Operations
             }
             ScriptsCompiledCondition.EndWait();
             CompileWarningCapture.EndStep();
+        }
+
+        /// <summary>
+        /// The positive-proof timeout seam of the 2026-12-09 SPEC amendment:
+        /// a token written by another Editor process cannot prove this
+        /// compile's outcome here, so the generic retry/re-execution table
+        /// must not consume its timeout. The Runner journals OW-RUN-004 as
+        /// NeedsReview instead; human retry_step/abort semantics are unchanged.
+        /// </summary>
+        bool ITimeoutNeedsReview.RequiresNeedsReviewOnTimeout(StepContext ctx)
+        {
+            if (ctx is null)
+            {
+                throw new ArgumentNullException(nameof(ctx));
+            }
+            return ctx.ResumeToken is { } token &&
+                _condition is ScriptsCompiledCondition scriptsCompiled &&
+                scriptsCompiled.IsForeignEditorProcessToken(token);
         }
 
         // The wait's warnings, deduped and bounded: the entries the token

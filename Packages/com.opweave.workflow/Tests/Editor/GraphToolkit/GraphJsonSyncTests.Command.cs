@@ -21,6 +21,7 @@ using System.IO;
 using NUnit.Framework;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
@@ -50,7 +51,7 @@ namespace OpWeave.UnityAdapter.Tests
                 Assert.IsTrue(written.Ok);
                 AssertSynced(graph, SiblingJsonPath, written.Value!);
                 Assert.AreEqual(
-                    GraphJsonSyncState.InSync, GraphJsonSync.CheckOnOpen(graph).State);
+                    DocumentSyncState.InSync, GraphJsonSync.CheckOnOpen(graph).State);
             });
         }
 
@@ -94,7 +95,7 @@ namespace OpWeave.UnityAdapter.Tests
                 GraphJsonSync.OpenChoiceProvider = _ =>
                 {
                     prompts++;
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 };
                 try
                 {
@@ -129,12 +130,12 @@ namespace OpWeave.UnityAdapter.Tests
                     "\"name\": \"Alpha\"", "\"name\": \"External\"");
 
                 var prompts = 0;
-                var answer = GraphJsonSyncChoice.Cancel;
+                var answer = DocumentSyncChoice.Cancel;
                 GraphJsonSync.OpenChoiceProvider = check =>
                 {
                     prompts++;
                     Assert.AreEqual(
-                        GraphJsonSyncState.ExternalModification, check.State,
+                        DocumentSyncState.ExternalModification, check.State,
                         "the conflict reaches the prompt as the §H7.3 choice");
                     return answer;
                 };
@@ -151,7 +152,7 @@ namespace OpWeave.UnityAdapter.Tests
 
                     // Reload: the graph is rebuilt from the JSON — file
                     // untouched, baseline moved to it.
-                    answer = GraphJsonSyncChoice.ReloadJson;
+                    answer = DocumentSyncChoice.ReloadJson;
                     Assert.IsTrue(InvokeSaveJsonCommand());
                     Assert.AreEqual(2, prompts);
                     Assert.AreEqual(external, File.ReadAllText(path),
@@ -170,7 +171,7 @@ namespace OpWeave.UnityAdapter.Tests
                     var external2 = FixtureSync.Replace(
                         "\"name\": \"Alpha\"", "\"name\": \"Other\"");
                     File.WriteAllText(path, external2);
-                    answer = GraphJsonSyncChoice.OverwriteJson;
+                    answer = DocumentSyncChoice.OverwriteJson;
                     Assert.IsTrue(InvokeSaveJsonCommand());
                     Assert.AreEqual(3, prompts);
                     var text = File.ReadAllText(path);
@@ -211,13 +212,13 @@ namespace OpWeave.UnityAdapter.Tests
                     if (prompts == 1)
                     {
                         File.WriteAllText(path, external2);
-                        return GraphJsonSyncChoice.OverwriteJson;
+                        return DocumentSyncChoice.OverwriteJson;
                     }
                     Assert.AreEqual(
                         racer2Doc.Canonical.WorkflowHash,
                         check.Document!.Canonical.WorkflowHash,
                         "the new prompt presents the raced revision");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 };
                 try
                 {
@@ -496,9 +497,9 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     prompts++;
                     Assert.AreEqual(
-                        GraphJsonSyncState.ExternalModification, check.State,
+                        DocumentSyncState.ExternalModification, check.State,
                         "the quit-time save surfaces the raced conflict");
-                    return GraphJsonSyncChoice.Cancel;
+                    return DocumentSyncChoice.Cancel;
                 };
                 var warnings = new List<string>();
                 Application.LogCallback listener = (message, stackTrace, type) =>

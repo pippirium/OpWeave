@@ -23,10 +23,12 @@
 // compile-depend on it — are saved under
 // Library/OpWeaveAt01PipelineSteps/ before deletion and restored
 // byte-identically by [UnityTearDown] (also by [UnitySetUp] of a
-// following run, so a crashed run never leaves the tree dirty). Only the
-// .cs/.asmdef payloads are deleted and rewritten: every .meta stays in
-// place, so a restored file keeps its GUID and the worktree ends
-// byte-identical.
+// following run, so a crashed run never leaves the tree dirty). The
+// snapshot covers each payload's .meta too: the refresh after deletion
+// removes the orphaned .meta files, so the restore must rewrite the
+// saved .meta beside its payload or Unity regenerates one whose bytes
+// differ — same GUID, different serialized text — and the worktree
+// ends dirty.
 //
 // Every [UnitySetUp]/[UnityTearDown] ends at DrainEditorState: a compile
 // or reload the file churn armed is crossed only at the bounded
@@ -440,9 +442,12 @@ namespace OpWeave.Pipeline.Tests
             AssetDatabase.Refresh();
         }
 
-        // Snapshots every churned file's current bytes under the Library
-        // state dir, then deletes the payloads (never the .meta — GUID and
-        // worktree stay intact through the restore).
+        // Snapshots every churned file's current bytes — payload and
+        // .meta — under the Library state dir, then deletes the payloads.
+        // The Refresh below deletes the orphaned .meta files with them;
+        // keeping the saved .meta is what lets the restore put the file
+        // back byte-identical (GUID included) instead of letting Unity
+        // regenerate a .meta whose bytes differ.
         private static void SaveChurnedFiles()
         {
             foreach (var repoPath in ChurnedFiles)
@@ -452,13 +457,23 @@ namespace OpWeave.Pipeline.Tests
                 var saved = Path.Combine(OriginalsDir, repoPath.Replace('/', '_'));
                 Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
                 File.WriteAllBytes(saved, File.ReadAllBytes(disk));
+                var diskMeta = disk + ".meta";
+                Assert.IsTrue(File.Exists(diskMeta),
+                    "expected tracked .meta missing: " + repoPath + ".meta");
+                File.WriteAllBytes(
+                    saved + ".meta", File.ReadAllBytes(diskMeta));
                 File.Delete(disk);
             }
             AssetDatabase.Refresh();
         }
 
-        // Rewrites any churned file that is missing or whose bytes differ
-        // from the saved original; true when anything was written.
+        // Rewrites any churned file — payload or .meta — that is missing
+        // or whose bytes differ from the saved original; true when
+        // anything was written. The .meta is restored before its payload
+        // and compared byte for byte like it: a .meta Unity regenerated
+        // differs in bytes (the saved one's GUID is retained, the rest of
+        // the serialized text is not guaranteed identical), so a
+        // rewritten .meta counts as dirty the same way a payload does.
         private static bool RestoreChurnedFiles()
         {
             var dirty = false;
@@ -469,6 +484,21 @@ namespace OpWeave.Pipeline.Tests
                 if (!File.Exists(saved))
                 {
                     continue;
+                }
+                var savedMeta = saved + ".meta";
+                var diskMeta = disk + ".meta";
+                if (File.Exists(savedMeta))
+                {
+                    var originalMeta = File.ReadAllBytes(savedMeta);
+                    if (!File.Exists(diskMeta) ||
+                        !originalMeta.AsEnumerable().SequenceEqual(
+                            File.ReadAllBytes(diskMeta)))
+                    {
+                        Directory.CreateDirectory(
+                            Path.GetDirectoryName(diskMeta)!);
+                        File.WriteAllBytes(diskMeta, originalMeta);
+                        dirty = true;
+                    }
                 }
                 var original = File.ReadAllBytes(saved);
                 if (File.Exists(disk) &&

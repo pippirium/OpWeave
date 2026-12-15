@@ -3,6 +3,7 @@
     "rootNamespace": "OpWeave.GraphToolkit",
     "references": [
         "OpWeave.Core",
+        "OpWeave.DocumentServices",
         "OpWeave.UnityAdapter",
         "Unity.GraphToolkit.Editor"
     ],

@@ -31,7 +31,11 @@ namespace OpWeave.Core.Persistence
     /// SPEC §F7 and the <c>index.json</c> entry. The Run's initial state
     /// follows SPEC §E2 item 1: a Plan with approvals enters
     /// <see cref="RunState.AwaitingApproval"/>, otherwise
-    /// <see cref="RunState.Queued"/>.
+    /// <see cref="RunState.Queued"/>. The create is durable, not only
+    /// atomic: every directory the create materializes gets its entry
+    /// fsync'd inside its parent, and the five initial file names get
+    /// their entries fsync'd inside the Run directory, so a create that
+    /// reported success cannot lose the Run's layout on disk (T-W1.7-10).
     /// </para>
     /// <para>
     /// Durability follows SPEC §F3. The journal is opened
@@ -471,7 +475,7 @@ namespace OpWeave.Core.Persistence
                 fold.CancelPending, fold.RecoveryDecisionRequired,
                 fold.CreatedAt, fold.UpdatedAt, fold.Session, fold.LastSeq,
                 fold.Ended, fold.LastStepIndex, fold.ReviewRetryStep,
-                fold.CancelReason, fold.CreationSession);
+                fold.CancelReason, fold.CreationSession, fold.RunStarted);
             _fold[runId] = fold;
             if (maintainCaches)
             {
@@ -565,8 +569,11 @@ namespace OpWeave.Core.Persistence
         /// <item>a Run already tombstoned is the idempotent re-delete:
         /// only the leftover physical removal is finished,</item>
         /// <item>an unknown runId stays OW-RUN-010,</item>
-        /// <item>SPEC §F8's terminal check goes through the verified
-        /// journal/plan Load — never a cache — so an unfinished or
+        /// <item>SPEC §F8's finished check — the terminal RunFinished
+        /// record folded (<see cref="RunSnapshot.Ended"/>) AND a
+        /// terminal folded state — goes through the verified
+        /// journal/plan Load — never a cache — so an unfinished Run
+        /// (a terminal fold without the end marker included) or a
         /// damaged (NeedsReview) Run is refused as OW-STORE-001
         /// untouched,</item>
         /// <item>the <c>deleted-runs.ndjson</c> tombstone is appended,
@@ -659,14 +666,20 @@ namespace OpWeave.Core.Persistence
                         ErrorCodes.OW_RUN_010, "The Run does not exist."));
                 }
                 // SPEC §F8: unfinished and NeedsReview Runs are never
-                // deleted. The check goes through the verified Load —
-                // journal plus planFileDigest/planHash — never a cache,
-                // so a damaged Run classifies NeedsReview and is
-                // refused. maintainCaches: false: a refusal must leave
-                // index.json and state.json byte-identical, and a
-                // deletion removes whatever it would have written.
+                // deleted, and "finished" is the journal truth — the
+                // terminal RunFinished record folded (RunSnapshot.Ended)
+                // AND a terminal folded state: a crash between a
+                // cancelling decision record and run_finished leaves a
+                // terminal fold without the end marker, refused exactly
+                // like every other unfinished Run. The check goes
+                // through the verified Load — journal plus
+                // planFileDigest/planHash — never a cache, so a damaged
+                // Run classifies NeedsReview and is refused.
+                // maintainCaches: false: a refusal must leave index.json
+                // and state.json byte-identical, and a deletion removes
+                // whatever it would have written.
                 var load = Load(runId, maintainCaches: false);
-                if (!load.Ok || !IsTerminalState(load.Value!.State))
+                if (!load.Ok || !IsFinished(load.Value!))
                 {
                     return StoreFailure(
                         "The Run is not finished and must not be deleted.");
@@ -871,6 +884,15 @@ namespace OpWeave.Core.Persistence
 
         private static bool IsTerminalState(RunState state) =>
             state is RunState.Succeeded or RunState.Failed or RunState.Cancelled;
+
+        // SPEC §F8's finished predicate — the same one the RunRetention
+        // pass applies to candidate selection: the journal folded the
+        // terminal RunFinished record (RunSnapshot.Ended) AND the folded
+        // state is terminal. A crash between a cancelling decision
+        // record and run_finished leaves a terminal fold without the
+        // end marker — an unfinished Run, never deletable.
+        private static bool IsFinished(RunSnapshot snapshot) =>
+            snapshot.Ended && IsTerminalState(snapshot.State);
 
         private static Diagnostic DeletedRunDiagnostic() =>
             ErrorCodes.Create(
@@ -1530,7 +1552,20 @@ namespace OpWeave.Core.Persistence
                 {
                     return Result<Unit>.Failure(DeletedRunDiagnostic());
                 }
+                // The create publishes the Run's directory chain durably
+                // before the authoritative files land: every ancestor the
+                // create materializes gets its entry fsync'd inside its
+                // parent (the runId entry inside Runs/, a missing Runs/
+                // inside the root, and so on upward), so a crash after a
+                // successful create cannot lose the Run directory itself.
+                // The missing chain is collected BEFORE the create — an
+                // ancestor that already existed has a durable entry
+                // already and nothing to sync. A directory fsync that
+                // fails is OW-STORE-001 like any other write failure —
+                // the entry is never claimed durable.
+                var createdAncestors = MissingDirectories(runDir);
                 Directory.CreateDirectory(runDir);
+                PublishNewAncestors(createdAncestors);
                 WriteNewFile(Path.Combine(runDir, PlanFileName), planBytes, flushToDisk: true);
                 WriteNewFile(
                     Path.Combine(runDir, WorkflowFileName), workflowBytes, flushToDisk: true);
@@ -1543,6 +1578,13 @@ namespace OpWeave.Core.Persistence
                 // The SPEC §F7 slot: finalized at Run end, created empty.
                 ReplaceAtomically(
                     Path.Combine(runDir, ChangesFileName), s_utf8.GetBytes("[]"));
+                // Every initial file's own fsync covers its contents and
+                // each atomic publish is already crash-atomic; this one
+                // directory fsync then publishes all five new NAMES —
+                // plan.json, workflow.json, journal.ndjson, state.json
+                // and the changes.json slot exist as durable directory
+                // entries before the create may report success.
+                SyncDirectoryEntry(runDir);
                 UpdateIndex(runId, plan.WorkflowId, state, now);
                 _fold[runId] = JournalFold.ForNewRun(plan.Approvals.Count);
                 var recheck = ReadTombstoneIds();
@@ -1572,6 +1614,61 @@ namespace OpWeave.Core.Persistence
                 stream.Write(bytes, 0, bytes.Length);
                 stream.Flush(flushToDisk);
             }
+        }
+
+        // The ancestor half of the durable create: the directories the
+        // create just materialized — the runId directory itself and any
+        // missing ancestors up to the first pre-existing one — get their
+        // directory entries fsync'd in their parents, so the name the
+        // create returns is proven, not only visible.
+        private void PublishNewAncestors(List<string> createdAncestors)
+        {
+            foreach (var dir in createdAncestors)
+            {
+                var parent = Path.GetDirectoryName(dir);
+                if (parent is null)
+                {
+                    break;
+                }
+                SyncDirectoryEntry(parent);
+            }
+        }
+
+        // Every directory on <paramref name="path"/>'s ancestor chain that
+        // does not exist yet — itself first, then each missing parent up
+        // to the first pre-existing ancestor — the set
+        // Directory.CreateDirectory will materialize. The walk runs on the
+        // full path so a relative root cannot end the chain at a
+        // parent-less fragment instead of the current directory.
+        private static List<string> MissingDirectories(string path)
+        {
+            var missing = new List<string>();
+            for (var dir = Path.GetFullPath(path);
+                 dir is not null && !Directory.Exists(dir);
+                 dir = Path.GetDirectoryName(dir))
+            {
+                missing.Add(dir);
+            }
+            return missing;
+        }
+
+        // Internal test seam for the directory-entry fsync of the durable
+        // create — the same convention as TombstonePublishStep: when set
+        // it replaces the real DurableRename.SyncDirectory call, so tests
+        // record the sync's ordering against the file writes and inject a
+        // directory-sync failure deterministically; a conforming seam
+        // forwards to DurableRename.SyncDirectory. Production callers
+        // leave it null.
+        internal Action<string>? DirectorySyncStep { get; set; }
+
+        private void SyncDirectoryEntry(string directoryPath)
+        {
+            if (DirectorySyncStep is { } sync)
+            {
+                sync(directoryPath);
+                return;
+            }
+            DurableRename.SyncDirectory(directoryPath);
         }
 
         // Internal test seam for the transient-retry path of ReplaceAtomically:

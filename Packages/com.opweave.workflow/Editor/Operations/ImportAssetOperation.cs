@@ -186,6 +186,11 @@ namespace OpWeave.Operations
             {
                 return StepResult.Failed(guarded);
             }
+            // The §G4 causality record: registered before the import is
+            // queued so the busy period it starts is attributable to this
+            // (Run, step, attempt) from its first edge — the path is the
+            // covered set the postprocessor batches are judged against.
+            BusyAttribution.Begin(BusyAttribution.Kind.AssetImport, new[] { path });
             // The step-start boundary of the §G4 error attribution: only
             // errors this step's own import logs may be attached to its
             // OW-UNITY-008, never an entry an earlier import left behind.
@@ -220,6 +225,10 @@ namespace OpWeave.Operations
                         // The condition just proved the load — a vanishing
                         // main asset is the import settling, so the wait
                         // simply continues rather than inventing a failure.
+                        // Its Done verdict closed the §G4 window — re-arm
+                        // it while the settle still owns the busy.
+                        BusyAttribution.Begin(
+                            BusyAttribution.Kind.AssetImport, new[] { path });
                         return StepResult.Waiting(token, WaitingForLabel);
                     }
                     // The step is finished: its §G4 capture slot is dropped
@@ -237,6 +246,23 @@ namespace OpWeave.Operations
                 default:
                     return StepResult.Waiting(status.ResumeToken!, WaitingForLabel);
             }
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// The cancel path of the §G4 windows: a cancelled or timed-out
+        /// wait drops the step's import-error capture and its busy
+        /// attribution record (<see cref="ImportErrorCapture.EndStep"/>
+        /// closes both), so a later error is never attributed to a closed
+        /// window — the cleanup gap this override closes.
+        /// </remarks>
+        public override void Cancel(StepContext ctx)
+        {
+            if (ctx is null)
+            {
+                throw new ArgumentNullException(nameof(ctx));
+            }
+            ImportErrorCapture.EndStep();
         }
 
         // The file-on-disk refusal of the §I.3 precondition: the import

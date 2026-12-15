@@ -93,6 +93,10 @@ namespace OpWeave.UnityAdapter.Tests
             "OpWeave.SampleE2E.ReloadBaseline";
         private const string TreeDigestKey = "OpWeave.SampleE2E.TreeDigest";
         private const string PlanHashKey = "OpWeave.SampleE2E.PlanHash";
+        private const string DescriptorHashKey =
+            "OpWeave.SampleE2E.DescriptorHash";
+        private const string ImplementationHashKey =
+            "OpWeave.SampleE2E.ImplementationHash";
 
         private static string ProjectRoot =>
             Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
@@ -840,7 +844,18 @@ namespace OpWeave.UnityAdapter.Tests
             var baseline = SessionState.GetString(TreeDigestKey, "");
             Assert.That(baseline, Is.Not.Empty,
                 "no com.opweave.workflow tree digest was captured");
-            Assert.That(OpWeaveTreeDigest(), Is.EqualTo(baseline),
+            var currentTreeDigest = OpWeaveTreeDigest();
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.PackageOpWeaveTreeImmutable,
+                "teardown-tree-digest",
+                new JObject
+                {
+                    ["baselineSha256"] = baseline,
+                    ["currentSha256"] = currentTreeDigest,
+                    ["unchanged"] = string.Equals(
+                        baseline, currentTreeDigest, StringComparison.Ordinal),
+                });
+            Assert.That(currentTreeDigest, Is.EqualTo(baseline),
                 "a file under Packages/com.opweave.workflow/ changed " +
                 "during the sample install/remove tests");
 
@@ -855,6 +870,8 @@ namespace OpWeave.UnityAdapter.Tests
         public void OneTimeTearDown()
         {
             SessionState.EraseString(PlanHashKey);
+            SessionState.EraseString(DescriptorHashKey);
+            SessionState.EraseString(ImplementationHashKey);
             SessionState.EraseString(TreeDigestKey);
             SessionState.EraseInt(ReloadBaselineKey);
             SessionState.EraseString(BoundaryOwnerSessionKey);
@@ -905,6 +922,17 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(LiveReady(), Is.True,
                 "the Registry never published a fresh snapshot or the " +
                 "AgentApi never installed after the sample install");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.InstallCompileDomainReload,
+                "install-revision-a",
+                new JObject
+                {
+                    ["requestedRevision"] = RevisionA,
+                    ["reloadBaseline"] = SessionState.GetInt(ReloadBaselineKey, -1),
+                    ["currentReloadCount"] = DomainReloadCounter.Current,
+                    ["registrySettled"] = RegistrySettled(),
+                    ["agentApiReady"] = AgentApiReady(),
+                });
 
             // §X.4 attestation 1: the resolved commit in
             // packages-lock.json is exactly the pinned SHA.
@@ -916,6 +944,20 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(LockHash(), Is.EqualTo(RevisionA),
                 "the resolved commit in packages-lock.json must be " +
                 "the pinned SHA " + RevisionA);
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.InstallGitUpmProvenance,
+                "install-revision-a",
+                new JObject
+                {
+                    ["repository"] = SampleRepository,
+                    ["dependency"] = Dependency(RevisionA),
+                    ["requestedRevision"] = RevisionA,
+                    ["upmAddStatus"] = "success",
+                    ["packageInstalled"] = PackageInstalled(SamplePackage),
+                    ["lockEntry"] = LockEntry(),
+                    ["packagesLock"] = ExternalLifecycleEvidence.CapturePackagesLock(),
+                    ["packageInfo"] = ExternalLifecycleEvidence.PackageInfoEvidence(SamplePackage),
+                });
 
             // §X.4 attestation 2 + §C3 step 8 atomicity: in ONE
             // published snapshot the Operation is registered with
@@ -960,11 +1002,53 @@ namespace OpWeave.UnityAdapter.Tests
                 "the published Codec must be the sample's own " +
                 "BonePose codec");
 
+            var snapshotEvidence =
+                ExternalLifecycleEvidence.RegistrySnapshotEvidence(PublishedSnapshot());
+            var operationEvidence =
+                ExternalLifecycleEvidence.RegisteredOperationEvidence(registered);
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RegisterAtomicSnapshot,
+                "install-revision-a",
+                new JObject
+                {
+                    ["snapshot"] = snapshotEvidence,
+                    ["sampleOperation"] = (JObject)operationEvidence.DeepClone(),
+                    ["sampleProviderId"] = SampleProviderId,
+                    ["sampleTypeId"] = SampleTypeId,
+                    ["sampleCodecType"] = codec.GetType().FullName,
+                    ["providerAdmittedInSameBuild"] = latest.Providers.Any(
+                        p => p.ProviderId == SampleProviderId),
+                    ["typePresentInSameSnapshot"] = bonePose is not null,
+                });
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RegisterRegistryProvenance,
+                "install-revision-a",
+                new JObject
+                {
+                    ["sampleOperation"] = operationEvidence,
+                    ["lockHash"] = LockHash(),
+                    ["packageInfo"] = ExternalLifecycleEvidence.PackageInfoEvidence(SamplePackage),
+                });
+            var compiledEvidence =
+                ExternalLifecycleEvidence.CompiledAssemblyEvidence(
+                    SampleEditorAssembly, registered.ImplementationHash);
+            Assert.That(
+                compiledEvidence["matchesImplementationHash"]?.Value<bool>(),
+                Is.True,
+                "the Registry implementationHash must be the SHA-256 of " +
+                "the compiled defining assembly bytes");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RegisterCompiledAssemblyFingerprint,
+                "install-revision-a",
+                compiledEvidence);
+
             // The persisted diff records the registration as an
             // `added` change when a previous summary exists to diff
             // against (SPEC §C3 rule 7).
             var diff = latest.Diff;
-            if (diff is not null && diff.Previous is not null)
+            Assert.That(diff, Is.Not.Null,
+                "the install build must record a persisted diff result");
+            if (diff!.Previous is not null)
             {
                 Assert.That(
                     diff.Changes.Any(
@@ -974,6 +1058,16 @@ namespace OpWeave.UnityAdapter.Tests
                     "the registry diff must record the sample " +
                     "Operation as added");
             }
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RegisterDiffAdded,
+                "install-revision-a",
+                new JObject
+                {
+                    ["diff"] = ExternalLifecycleEvidence.RegistryDiffEvidence(diff),
+                    ["sampleAddedChangeObserved"] = diff.Changes.Any(
+                        c => c.Kind == RegistryChangeKinds.Added &&
+                             c.OperationId == SampleOperationId),
+                });
         }
 
         // ---------- §X.7 sample workflow static validation ----------
@@ -1014,7 +1108,9 @@ namespace OpWeave.UnityAdapter.Tests
             var api = Api();
             foreach (var path in SampleWorkflowFiles())
             {
-                var body = JObject.Parse(File.ReadAllText(path));
+                var workflowBytes = File.ReadAllBytes(path);
+                var workflowText = Encoding.UTF8.GetString(workflowBytes);
+                var body = JObject.Parse(workflowText);
                 var validated = api.ValidateWorkflow(
                     new ValidateWorkflowRequest(body, null));
                 Assert.That(validated.Ok, Is.True,
@@ -1030,6 +1126,21 @@ namespace OpWeave.UnityAdapter.Tests
                     (int?)data["steps"], Is.EqualTo(2),
                     path + ": the shipped workflow compiles to exactly " +
                     "the start + make_pose steps");
+                var workflowArtifact = ExternalLifecycleEvidence.WriteBytesArtifact(
+                    "sample-workflow", Path.GetFileName(path), workflowBytes);
+                ExternalLifecycleEvidence.Record(
+                    ExternalLifecycleMatrixRows.ValidateSamplesStatic,
+                    "validate-" + Path.GetFileNameWithoutExtension(path),
+                    new JObject
+                    {
+                        ["workflowPath"] = path,
+                        ["workflowArtifactPath"] = workflowArtifact,
+                        ["workflowSha256"] = ExternalLifecycleEvidence.Sha256Hex(workflowBytes),
+                        ["validationOk"] = validated.Ok,
+                        ["validationData"] = (JObject)data.DeepClone(),
+                        ["validationErrors"] = ExternalLifecycleEvidence.DiagnosticsJson(
+                            validated.Errors),
+                    });
             }
         }
 
@@ -1071,7 +1182,9 @@ namespace OpWeave.UnityAdapter.Tests
             var api = Api();
             foreach (var path in SampleWorkflowFiles())
             {
-                var body = JObject.Parse(File.ReadAllText(path));
+                var workflowBytes = File.ReadAllBytes(path);
+                var workflowText = Encoding.UTF8.GetString(workflowBytes);
+                var body = JObject.Parse(workflowText);
 
                 // The planHash an Agent binds: validate compiles, then
                 // execute_workflow re-checks it at §E2 acceptance.
@@ -1182,6 +1295,35 @@ namespace OpWeave.UnityAdapter.Tests
                     (JArray)((JObject)logs.Data!)["changes"]!;
                 Assert.That(changes, Is.Empty,
                     "the sample Run records no project-state change");
+
+                var workflowArtifact = ExternalLifecycleEvidence.WriteBytesArtifact(
+                    "sample-workflow", Path.GetFileName(path), workflowBytes);
+                var statusArtifact = ExternalLifecycleEvidence.WriteTextArtifact(
+                    "run-status",
+                    Path.GetFileNameWithoutExtension(path) + "-" + runId + ".json",
+                    status!.ToString(Newtonsoft.Json.Formatting.Indented));
+                var logsArtifact = ExternalLifecycleEvidence.WriteTextArtifact(
+                    "run-logs",
+                    Path.GetFileNameWithoutExtension(path) + "-" + runId + ".json",
+                    ((JObject)logs.Data!).ToString(Newtonsoft.Json.Formatting.Indented));
+                ExternalLifecycleEvidence.Record(
+                    ExternalLifecycleMatrixRows.ExecuteSamplesSuccessContract,
+                    "execute-" + Path.GetFileNameWithoutExtension(path),
+                    new JObject
+                    {
+                        ["workflowPath"] = path,
+                        ["workflowArtifactPath"] = workflowArtifact,
+                        ["workflowSha256"] = ExternalLifecycleEvidence.Sha256Hex(workflowBytes),
+                        ["planHash"] = planHash,
+                        ["runId"] = runId,
+                        ["finalState"] = state,
+                        ["stepStates"] = new JArray(
+                            steps.Select(step => (string?)step["state"])),
+                        ["outputs"] = (JObject)outputs!.DeepClone(),
+                        ["changeCount"] = changes.Count,
+                        ["statusArtifactPath"] = statusArtifact,
+                        ["logsArtifactPath"] = logsArtifact,
+                    });
             }
         }
 
@@ -1226,7 +1368,8 @@ namespace OpWeave.UnityAdapter.Tests
 
             var api = Api();
             var path = SampleWorkflowFiles()[0];
-            var body = JObject.Parse(File.ReadAllText(path));
+            var workflowBytesA = File.ReadAllBytes(path);
+            var body = JObject.Parse(Encoding.UTF8.GetString(workflowBytesA));
             var validatedA = api.ValidateWorkflow(
                 new ValidateWorkflowRequest(body, null));
             // The message is built eagerly on purpose: a () => message
@@ -1243,6 +1386,29 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(planHashA, Is.Not.Null.And.Not.Empty,
                 "validate_workflow must report the §D0.1 planHash");
             SessionState.SetString(PlanHashKey, planHashA!);
+            var registeredA = RegisteredSampleOperation();
+            SessionState.SetString(DescriptorHashKey, registeredA.DescriptorHash);
+            SessionState.SetString(ImplementationHashKey, registeredA.ImplementationHash);
+            var compiledA = ExternalLifecycleEvidence.CompiledAssemblyEvidence(
+                SampleEditorAssembly, registeredA.ImplementationHash);
+            Assert.That(compiledA["matchesImplementationHash"]?.Value<bool>(), Is.True,
+                "the revision-A Registry implementationHash must be the " +
+                "compiled defining assembly SHA-256");
+            var workflowArtifactA = ExternalLifecycleEvidence.WriteBytesArtifact(
+                "sample-workflow", Path.GetFileName(path), workflowBytesA);
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.FingerprintRevisionABaseline,
+                "revision-a-baseline",
+                new JObject
+                {
+                    ["requestedRevision"] = RevisionA,
+                    ["sampleOperation"] = ExternalLifecycleEvidence.RegisteredOperationEvidence(registeredA),
+                    ["compiledAssembly"] = compiledA,
+                    ["planHash"] = planHashA,
+                    ["workflowPath"] = path,
+                    ["workflowArtifactPath"] = workflowArtifactA,
+                    ["workflowSha256"] = ExternalLifecycleEvidence.Sha256Hex(workflowBytesA),
+                });
 
             // Phase 2: re-add the same package at revision B's full
             // SHA — the dependency entry is replaced, the lockfile
@@ -1287,6 +1453,50 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(registeredB.ResolvedCommit,
                 Is.EqualTo(RevisionB),
                 "the Registry's own provenance must attest revision B");
+            var descriptorHashA = SessionState.GetString(DescriptorHashKey, "");
+            var implementationHashA = SessionState.GetString(ImplementationHashKey, "");
+            Assert.That(descriptorHashA, Is.Not.Empty,
+                "the revision-A descriptor hash did not survive the reload");
+            Assert.That(implementationHashA, Is.Not.Empty,
+                "the revision-A implementation hash did not survive the reload");
+            Assert.That(registeredB.DescriptorHash, Is.EqualTo(descriptorHashA),
+                "revision B must keep the sample Operation descriptor identical");
+            Assert.That(registeredB.ImplementationHash,
+                Is.Not.EqualTo(implementationHashA),
+                "revision B must change the compiled implementation hash");
+            var compiledB = ExternalLifecycleEvidence.CompiledAssemblyEvidence(
+                SampleEditorAssembly, registeredB.ImplementationHash);
+            Assert.That(compiledB["matchesImplementationHash"]?.Value<bool>(), Is.True,
+                "the revision-B Registry implementationHash must be the " +
+                "compiled defining assembly SHA-256");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.FingerprintRevisionBProvenance,
+                "revision-b-provenance",
+                new JObject
+                {
+                    ["requestedRevision"] = RevisionB,
+                    ["lockHash"] = LockHash(),
+                    ["packagesLock"] = ExternalLifecycleEvidence.CapturePackagesLock(),
+                    ["packageInfo"] = ExternalLifecycleEvidence.PackageInfoEvidence(SamplePackage),
+                    ["sampleOperation"] = ExternalLifecycleEvidence.RegisteredOperationEvidence(registeredB),
+                });
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.FingerprintCompiledImplementationChanged,
+                "revision-a-to-b",
+                new JObject
+                {
+                    ["revisionA"] = RevisionA,
+                    ["revisionB"] = RevisionB,
+                    ["descriptorHashA"] = descriptorHashA,
+                    ["descriptorHashB"] = registeredB.DescriptorHash,
+                    ["implementationHashA"] = implementationHashA,
+                    ["implementationHashB"] = registeredB.ImplementationHash,
+                    ["descriptorUnchanged"] = string.Equals(
+                        descriptorHashA, registeredB.DescriptorHash, StringComparison.Ordinal),
+                    ["implementationChanged"] = !string.Equals(
+                        implementationHashA, registeredB.ImplementationHash, StringComparison.Ordinal),
+                    ["compiledAssemblyB"] = compiledB,
+                });
 
             var diff = RegistryBuildHost.Latest!.Diff;
             Assert.That(diff, Is.Not.Null,
@@ -1299,6 +1509,16 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.True,
                 "the registry diff must record the implementation " +
                 "change of the identical descriptor");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.FingerprintDiffImplementationChanged,
+                "revision-a-to-b",
+                new JObject
+                {
+                    ["diff"] = ExternalLifecycleEvidence.RegistryDiffEvidence(diff),
+                    ["sampleImplementationChangedObserved"] = diff.Changes.Any(
+                        c => c.Kind == RegistryChangeKinds.ImplementationChanged &&
+                             c.OperationId == SampleOperationId),
+                });
 
             // The planHash moved — the identical workflow now compiles
             // to a different §D0.1 planHash because the
@@ -1337,6 +1557,20 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.True,
                 "the refusal must be OW-RUN-003 (planHash mismatch), " +
                 "got: " + Describe(rejected.Errors));
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.FingerprintStalePlanHashRejected,
+                "revision-a-planhash-after-revision-b",
+                new JObject
+                {
+                    ["planHashRevisionA"] = heldHashA,
+                    ["planHashRevisionB"] = planHashB,
+                    ["planHashChanged"] = !string.Equals(
+                        heldHashA, planHashB, StringComparison.Ordinal),
+                    ["executionRejected"] = !rejected.Ok,
+                    ["errors"] = ExternalLifecycleEvidence.DiagnosticsJson(rejected.Errors),
+                    ["owRun003Observed"] = rejected.Errors.Any(
+                        d => d.Code == ErrorCodes.OW_RUN_003),
+                });
         }
 
         // ---------- §X.11 item 5 null vs Missing + planFileDigest ----------
@@ -1462,6 +1696,24 @@ namespace OpWeave.UnityAdapter.Tests
                 (string?)missingPlan["planHash"],
                 Is.Not.EqualTo((string?)nullPlan["planHash"]),
                 "explicit null and Missing must hash differently");
+            var nullVsMissingWorkflowArtifact =
+                ExternalLifecycleEvidence.WriteTextArtifact(
+                    "composed-workflow", "sample-null-vs-missing.opweave.json", workflowJson);
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.ValuesNullVsMissing,
+                "explicit-null-vs-missing",
+                new JObject
+                {
+                    ["workflowArtifactPath"] = nullVsMissingWorkflowArtifact,
+                    ["explicitNullTokenType"] = nullParameters["properties"]?.Type.ToString(),
+                    ["missingPropertyPresent"] = missingParameters["properties"] is not null,
+                    ["explicitNullPlanHash"] = (string?)nullPlan["planHash"],
+                    ["missingPlanHash"] = (string?)missingPlan["planHash"],
+                    ["planHashesDiffer"] = !string.Equals(
+                        (string?)nullPlan["planHash"],
+                        (string?)missingPlan["planHash"],
+                        StringComparison.Ordinal),
+                });
 
             // The planFileDigest check passes through the real Run
             // Store path: the store writes plan.json, journals
@@ -1529,6 +1781,30 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.EqualTo(RunState.Queued),
                 "a Run that passed planFileDigest verification is " +
                 "Queued, not NeedsReview");
+            var planArtifact = ExternalLifecycleEvidence.WriteBytesArtifact(
+                "plan-json", runId + "-plan.json", planBytes);
+            var journalArtifact = ExternalLifecycleEvidence.WriteTextArtifact(
+                "run-journal", runId + "-journal.ndjson",
+                string.Join("\n", journalLines) + "\n");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.PlanFileDigest,
+                "explicit-null-plan-store-load",
+                new JObject
+                {
+                    ["runId"] = runId,
+                    ["planArtifactPath"] = planArtifact,
+                    ["journalArtifactPath"] = journalArtifact,
+                    ["planFileSha256"] = expectedDigest,
+                    ["journalPlanFileDigest"] = (string?)accepted!["data"]?["planFileDigest"],
+                    ["digestMatches"] = string.Equals(
+                        expectedDigest,
+                        (string?)accepted!["data"]?["planFileDigest"],
+                        StringComparison.Ordinal),
+                    ["loadOk"] = loaded.Ok,
+                    ["loadedState"] = loaded.Value!.State.ToString(),
+                    ["loadDiagnostics"] = ExternalLifecycleEvidence.DiagnosticsJson(
+                        loaded.Diagnostics),
+                });
         }
 
         // ---------- §X.9 removal, no stale entries, reinstall ----------
@@ -1600,6 +1876,19 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(LiveReady(), Is.True,
                 "the Registry never published a fresh snapshot or the " +
                 "AgentApi never installed after the removal");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RemoveUpmRemoveReload,
+                "remove-revision-a",
+                new JObject
+                {
+                    ["upmRemoveStatus"] = "success",
+                    ["packageInstalled"] = PackageInstalled(SamplePackage),
+                    ["sampleAssemblyLoaded"] = AssemblyLoaded(SampleEditorAssembly),
+                    ["reloadBaseline"] = SessionState.GetInt(ReloadBaselineKey, -1),
+                    ["currentReloadCount"] = DomainReloadCounter.Current,
+                    ["registrySettled"] = RegistrySettled(),
+                    ["agentApiReady"] = AgentApiReady(),
+                });
 
             var snapshot = PublishedSnapshot();
             Assert.That(
@@ -1637,6 +1926,25 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.True,
                 "the registry diff must report the sample Operation " +
                 "as removed");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RemoveNoStaleRegistryDiff,
+                "post-removal",
+                new JObject
+                {
+                    ["snapshot"] = ExternalLifecycleEvidence.RegistrySnapshotEvidence(snapshot),
+                    ["diff"] = ExternalLifecycleEvidence.RegistryDiffEvidence(diff),
+                    ["operationAbsent"] = snapshot.Find(
+                        SampleOperationId, SampleOperationVersion) is null,
+                    ["stalePackageOperations"] = snapshot.Operations.Count(
+                        o => o.PackageId == SamplePackage ||
+                             o.AssemblyName == SampleEditorAssembly),
+                    ["sampleTypePresent"] = snapshot.Types.All.Any(t => t.Id == SampleTypeId),
+                    ["sampleProviderPresent"] = RegistryBuildHost.Latest!.Providers.Any(
+                        p => p.ProviderId == SampleProviderId),
+                    ["sampleRemovedChangeObserved"] = diff.Changes.Any(
+                        c => c.Kind == RegistryChangeKinds.Removed &&
+                             c.OperationId == SampleOperationId),
+                });
 
             // A workflow still referencing the removed Operation fails
             // validation with OW-OP-001 — through the public
@@ -1666,6 +1974,20 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.True,
                 "the rejection must be OW-OP-001 (unknown Operation), " +
                 "got: " + Describe(rejected.Errors));
+            var staleWorkflowArtifact = ExternalLifecycleEvidence.WriteTextArtifact(
+                "dependent-workflow", "stale-sample-reference.opweave.json",
+                staleBody.ToString(Newtonsoft.Json.Formatting.Indented));
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RemoveDependentValidationError,
+                "post-removal-dependent-validation",
+                new JObject
+                {
+                    ["workflowArtifactPath"] = staleWorkflowArtifact,
+                    ["validationOk"] = rejected.Ok,
+                    ["errors"] = ExternalLifecycleEvidence.DiagnosticsJson(rejected.Errors),
+                    ["owOp001Observed"] = rejected.Errors.Any(
+                        d => d.Code == ErrorCodes.OW_OP_001),
+                });
 
             // Phase 4: re-install the same pinned SHA after removal —
             // it registers again in a fresh published snapshot.
@@ -1708,6 +2030,19 @@ namespace OpWeave.UnityAdapter.Tests
                 Is.True,
                 "the TypeProvider must register again after " +
                 "re-install");
+            ExternalLifecycleEvidence.Record(
+                ExternalLifecycleMatrixRows.RemoveReinstallSameSha,
+                "reinstall-revision-a",
+                new JObject
+                {
+                    ["requestedRevision"] = RevisionA,
+                    ["lockHash"] = LockHash(),
+                    ["packagesLock"] = ExternalLifecycleEvidence.CapturePackagesLock(),
+                    ["packageInfo"] = ExternalLifecycleEvidence.PackageInfoEvidence(SamplePackage),
+                    ["sampleOperation"] = ExternalLifecycleEvidence.RegisteredOperationEvidence(registeredAgain),
+                    ["providerPresent"] = RegistryBuildHost.Latest!.Providers.Any(
+                        p => p.ProviderId == SampleProviderId),
+                });
         }
 
         // The resolved parameters of the composed workflow's

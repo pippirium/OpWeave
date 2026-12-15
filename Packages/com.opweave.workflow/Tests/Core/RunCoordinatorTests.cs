@@ -912,7 +912,10 @@ namespace OpWeave.Core.Tests
         // SPEC §1.4 row 4 / §E2 item 5 analogue for the start gate: a used
         // Operation whose fingerprints no longer match the current Registry
         // cancels the head of the queue with OW-RUN-011 — the only non-Running
-        // transition §E1 allows from Queued — journaled as run_finished.
+        // transition §E1 allows from Queued. The cancelled finish journals
+        // step_skipped{unreached} for every still-Pending step first (SPEC
+        // §E1: Pending -> Skipped at Run end), then run_finished — in that
+        // order.
         [Test]
         public void TryStartNextCancelsOnFingerprintMismatchOwRun011()
         {
@@ -923,7 +926,11 @@ namespace OpWeave.Core.Tests
                 Operation("core.start", 1, Hash64('7'), Hash64('8')));
             var lockCalls = 0;
             fixture.AcquireLock = () => { lockCalls++; return CoordinatorRunLock.TryAcquire(_root); };
-            var accepted = Accept(fixture);
+            var accepted = Accept(fixture, Plan(steps: new[]
+            {
+                Step(0, "start", "core.start", 1, Hash64('d'), Hash64('e')),
+                Step(1, "second", "core.start", 1, Hash64('d'), Hash64('e')),
+            }));
             Assert.IsTrue(accepted.Ok);
             // The non-queued accept legitimately probed the exclusion once;
             // the assertion below covers only the start gate.
@@ -938,8 +945,23 @@ namespace OpWeave.Core.Tests
             Assert.AreEqual(RunState.Cancelled, fixture.Coordinator.StateOf(accepted.Value!.RunId));
             Assert.AreEqual(0, lockCalls, "a doomed run never touches the lock");
 
-            Assert.AreEqual(1, fixture.Store.Appended.Count);
-            var record = fixture.Store.Appended[0];
+            // The journaled end: one required step_skipped{unreached} per
+            // Pending step in Plan order, then the terminal record.
+            var appended = fixture.Store.Appended;
+            Assert.AreEqual(
+                3, appended.Count,
+                "each Pending step's skip, then the single run_finished");
+            for (var i = 0; i < 2; i++)
+            {
+                var skipped = appended[i];
+                Assert.AreEqual(JournalRecordType.StepSkipped, skipped.Type);
+                Assert.IsTrue(skipped.Required);
+                Assert.AreEqual(i, skipped.Step);
+                Assert.AreEqual(
+                    "unreached",
+                    (string?)((JObject)skipped.Data.ToToken())["reason"]);
+            }
+            var record = appended[2];
             Assert.AreEqual(JournalRecordType.RunFinished, record.Type);
             Assert.IsTrue(record.Required);
             var data = (JObject)record.Data.ToToken();

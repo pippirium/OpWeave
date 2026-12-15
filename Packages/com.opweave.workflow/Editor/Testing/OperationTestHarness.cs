@@ -52,8 +52,9 @@ namespace OpWeave.Testing
     /// Plan-bound — a node's declared output type against the Registry — so
     /// <see cref="HarnessResult.Outputs"/> reports what the Operation wrote and
     /// SPEC §M.6 item 2's <c>OperationContract</c> is what checks a port's Codec
-    /// round-trip. A Waiting result is reported as the outcome it is; nothing
-    /// polls it, because a single isolated step has no deadline owner.
+    /// round-trip. A Waiting result is reported as the outcome it is, with the
+    /// descriptor-default step-start deadline a workflow-less harness uses
+    /// in place of the Runner's node-policy owner.
     /// </para>
     /// <para>
     /// <b>Ownership.</b> The harness owns the temporary folder under
@@ -633,6 +634,12 @@ namespace OpWeave.Testing
                     noOutputs, noChanges, diagnostics, journal);
             }
 
+            // A workflow-less harness step has no node policy, so its deadline
+            // owner uses the same fallback the Runner uses for an unpolicied
+            // step: the descriptor default, measured once from step start and
+            // never extended inside the same attempt (SPEC §E6, §F2).
+            var waitingDeadline = UtcTimestamp.Format(
+                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(descriptor.DefaultTimeoutSeconds));
             Append(journal, JournalRecordType.StepStarted, new JObject
             {
                 ["snapshot"] = preflight.Snapshot?.ToToken() ?? new JObject(),
@@ -734,13 +741,12 @@ namespace OpWeave.Testing
             {
                 // The harness reports the Waiting it was given and its journal
                 // shows it, exactly as a Run's journal shows it before a
-                // resume. There is no deadline — no deadline owner — so the
-                // required member is the explicit JSON null.
+                // resume — including the required step-start deadline.
                 var waitingData = new JObject
                 {
                     ["resumeToken"] = outcome.ResumeToken?.ToToken() ?? new JObject(),
                     ["waitingFor"] = CredentialMask.MaskText(outcome.WaitingFor ?? string.Empty),
-                    ["deadline"] = JValue.CreateNull(),
+                    ["deadline"] = waitingDeadline,
                 };
                 if (records.Count != 0)
                 {
@@ -751,7 +757,8 @@ namespace OpWeave.Testing
                 {
                     return PollWaitedStep(operationId, version, interrupt,
                         operation, descriptor, built.Value, changes, log,
-                        journal, diagnostics, outputs, outcome.ResumeToken);
+                        journal, diagnostics, outputs, outcome.ResumeToken,
+                        waitingDeadline);
                 }
                 return Finish(operationId, version, interrupt, outcome.Kind,
                     outputs, records, diagnostics, journal);
@@ -800,7 +807,8 @@ namespace OpWeave.Testing
             HarnessJournal journal,
             List<Diagnostic> diagnostics,
             Dictionary<string, JsonValue> outputs,
-            JsonValue? resumeToken)
+            JsonValue? resumeToken,
+            string waitingDeadline)
         {
             var token = resumeToken;
             for (var round = 0; round < PollRoundBound; round++)
@@ -861,7 +869,7 @@ namespace OpWeave.Testing
                             polled.ResumeToken?.ToToken() ?? new JObject(),
                         ["waitingFor"] = CredentialMask.MaskText(
                             polled.WaitingFor ?? string.Empty),
-                        ["deadline"] = JValue.CreateNull(),
+                        ["deadline"] = waitingDeadline,
                     };
                     if (changes.Records.Count != 0)
                     {

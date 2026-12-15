@@ -48,7 +48,10 @@ namespace OpWeave.Core.Model
     /// the v1 feature set needs (SPEC §N.3 item 2) — fixes the top-level member order to
     /// the SPEC §A2 table, keeps author order for arrays, emits <c>JsonValue</c>
     /// payloads as their canonical text, and formats with 2-space indentation, LF
-    /// endings and a trailing newline.
+    /// endings and a trailing newline. Each optional member is written exactly in its
+    /// recorded presence state (SPEC §A3 item 6, OD-08): an absent member is never
+    /// materialized, an explicit null stays <c>null</c> and an explicit empty
+    /// <c>[]</c>/<c>{}</c> is never rewritten to absent.
     /// </para>
     /// <para>
     /// <see cref="Diagnostic"/> carries no line/column member (SPEC §0.4), so every
@@ -163,45 +166,19 @@ namespace OpWeave.Core.Model
             // need — the v1 feature set needs 1.0.
             root["schemaVersion"] = "1.0";
             root["id"] = doc.Id;
-            if (doc.Title is not null)
-            {
-                root["title"] = doc.Title;
-            }
-            if (doc.Description is not null)
-            {
-                root["description"] = doc.Description;
-            }
-            if (doc.Tags.Count != 0)
-            {
-                var tags = new JArray();
-                foreach (var tag in doc.Tags)
-                {
-                    tags.Add(new JValue(tag));
-                }
-                root["tags"] = tags;
-            }
-            if (doc.Inputs.Count != 0)
-            {
-                root["inputs"] = WriteInputs(doc.Inputs);
-            }
-            if (doc.Outputs.Count != 0)
-            {
-                root["outputs"] = WriteOutputs(doc.Outputs);
-            }
+            WriteMember(root, "title", doc.TitlePresence, () => new JValue(doc.Title));
+            WriteMember(
+                root, "description", doc.DescriptionPresence, () => new JValue(doc.Description));
+            WriteMember(root, "tags", doc.TagsPresence, () => WriteTags(doc.Tags));
+            WriteMember(root, "inputs", doc.InputsPresence, () => WriteInputs(doc.Inputs));
+            WriteMember(root, "outputs", doc.OutputsPresence, () => WriteOutputs(doc.Outputs));
             root["nodes"] = WriteNodes(doc.Nodes);
             root["controlEdges"] = WriteControlEdges(doc.ControlEdges);
-            if (doc.DataEdges.Count != 0)
-            {
-                root["dataEdges"] = WriteDataEdges(doc.DataEdges);
-            }
-            if (doc.InputBindings.Count != 0)
-            {
-                root["inputBindings"] = WriteInputBindings(doc.InputBindings);
-            }
-            if (doc.Layout is not null)
-            {
-                root["layout"] = WriteLayout(doc.Layout);
-            }
+            WriteMember(root, "dataEdges", doc.DataEdgesPresence, () => WriteDataEdges(doc.DataEdges));
+            WriteMember(
+                root, "inputBindings", doc.InputBindingsPresence,
+                () => WriteInputBindings(doc.InputBindings));
+            WriteMember(root, "layout", doc.LayoutPresence, () => WriteLayout(doc.Layout!));
             foreach (var pair in doc.Extensions)
             {
                 root[pair.Key] = new JRaw(pair.Value.CanonicalText);
@@ -211,6 +188,44 @@ namespace OpWeave.Core.Model
             WriteValue(builder, root, 0);
             builder.Append('\n');
             return builder.ToString();
+        }
+
+        // SPEC §A2 member presence (OD-08): each optional member is written
+        // exactly in its recorded state — an Absent member is never
+        // materialized, an explicit Null stays the JSON literal and a Present
+        // member keeps its value, an empty [] or {} included. Presence is
+        // persistence fidelity only; canonical form and hashes still normalize.
+        private static void WriteMember(
+            JObject obj, string name, MemberPresence presence, Func<JToken> present)
+        {
+            switch (presence)
+            {
+                case MemberPresence.Present:
+                    obj[name] = present();
+                    break;
+                case MemberPresence.Null:
+                    obj[name] = JValue.CreateNull();
+                    break;
+            }
+        }
+
+        // The effective presence state of a record-carried member: a non-null
+        // value is always Present and the marker only separates an explicit
+        // JSON null from an absent member — the same rule Create applies when
+        // it normalizes document- and node-level presence.
+        private static MemberPresence PresenceOf(object? value, MemberPresence presence) =>
+            value is not null
+                ? MemberPresence.Present
+                : presence == MemberPresence.Null ? MemberPresence.Null : MemberPresence.Absent;
+
+        private static JArray WriteTags(IReadOnlyList<string> tags)
+        {
+            var array = new JArray();
+            foreach (var tag in tags)
+            {
+                array.Add(new JValue(tag));
+            }
+            return array;
         }
 
         private static JArray WriteInputs(IReadOnlyList<WorkflowInput> inputs)
@@ -226,10 +241,10 @@ namespace OpWeave.Core.Model
                 {
                     item["default"] = new JRaw(input.Default.CanonicalText);
                 }
-                if (input.Description is not null)
-                {
-                    item["description"] = input.Description;
-                }
+                WriteMember(
+                    item, "description",
+                    PresenceOf(input.Description, input.DescriptionPresence),
+                    () => new JValue(input.Description));
                 array.Add(item);
             }
             return array;
@@ -243,10 +258,10 @@ namespace OpWeave.Core.Model
                 var item = new JObject();
                 item["id"] = output.Id;
                 item["from"] = WritePortRef(output.From);
-                if (output.Description is not null)
-                {
-                    item["description"] = output.Description;
-                }
+                WriteMember(
+                    item, "description",
+                    PresenceOf(output.Description, output.DescriptionPresence),
+                    () => new JValue(output.Description));
                 array.Add(item);
             }
             return array;
@@ -261,30 +276,28 @@ namespace OpWeave.Core.Model
                 item["id"] = node.Id;
                 item["operation"] = node.Operation;
                 item["version"] = node.Version;
-                if (node.Parameters.Count != 0)
+                WriteMember(item, "parameters", node.ParametersPresence, () =>
                 {
                     var parameters = new JObject();
                     foreach (var pair in node.Parameters)
                     {
                         parameters[pair.Key] = new JRaw(pair.Value.CanonicalText);
                     }
-                    item["parameters"] = parameters;
-                }
-                if (node.Label is not null)
-                {
-                    item["label"] = node.Label;
-                }
+                    return parameters;
+                });
+                WriteMember(item, "label", node.LabelPresence, () => new JValue(node.Label));
                 if (node.Policy is not null)
                 {
                     var policy = new JObject();
-                    if (node.Policy.TimeoutSeconds is not null)
-                    {
-                        policy["timeoutSeconds"] = node.Policy.TimeoutSeconds.Value;
-                    }
-                    if (node.Policy.MaxAttempts is not null)
-                    {
-                        policy["maxAttempts"] = node.Policy.MaxAttempts.Value;
-                    }
+                    WriteMember(
+                        policy, "timeoutSeconds",
+                        PresenceOf(
+                            node.Policy.TimeoutSeconds, node.Policy.TimeoutSecondsPresence),
+                        () => new JValue(node.Policy.TimeoutSeconds!.Value));
+                    WriteMember(
+                        policy, "maxAttempts",
+                        PresenceOf(node.Policy.MaxAttempts, node.Policy.MaxAttemptsPresence),
+                        () => new JValue(node.Policy.MaxAttempts!.Value));
                     item["policy"] = policy;
                 }
                 array.Add(item);
@@ -866,18 +879,23 @@ namespace OpWeave.Core.Model
                             break;
                         case "title":
                             data.Title = OptionalString(value, rawPath, memberPath);
+                            data.TitlePresence = NullPresence(value);
                             break;
                         case "description":
                             data.Description = OptionalString(value, rawPath, memberPath);
+                            data.DescriptionPresence = NullPresence(value);
                             break;
                         case "tags":
                             data.Tags = MapStringArray(value, rawPath, memberPath);
+                            data.TagsPresence = NullPresence(value);
                             break;
                         case "inputs":
                             data.Inputs = MapInputs(value, rawPath, memberPath);
+                            data.InputsPresence = NullPresence(value);
                             break;
                         case "outputs":
                             data.Outputs = MapOutputs(value, rawPath, memberPath);
+                            data.OutputsPresence = NullPresence(value);
                             break;
                         case "nodes":
                             data.Nodes = MapNodes(value, rawPath, memberPath);
@@ -887,12 +905,15 @@ namespace OpWeave.Core.Model
                             break;
                         case "dataEdges":
                             data.DataEdges = MapDataEdges(value, rawPath, memberPath);
+                            data.DataEdgesPresence = NullPresence(value);
                             break;
                         case "inputBindings":
                             data.InputBindings = MapInputBindings(value, rawPath, memberPath);
+                            data.InputBindingsPresence = NullPresence(value);
                             break;
                         case "layout":
                             data.Layout = MapLayout(value, rawPath, memberPath);
+                            data.LayoutPresence = NullPresence(value);
                             break;
                         default:
                             if (name.StartsWith("x-", StringComparison.Ordinal))
@@ -1005,6 +1026,13 @@ namespace OpWeave.Core.Model
                     rawPath,
                     memberPath,
                     severity: _strict ? Severity.Error : (Severity?)null);
+
+            // SPEC §A2 member presence: the marker a P2 member's token leaves —
+            // Null only for the JSON literal; a real value's Present state is
+            // implied by the non-null member value itself, so the marker never
+            // records it (and a kind error never gains a presence state).
+            private static MemberPresence NullPresence(JToken token) =>
+                token.Type == JTokenType.Null ? MemberPresence.Null : MemberPresence.Absent;
 
             private string? OptionalString(JToken token, string rawPath, string memberPath)
             {
@@ -1138,6 +1166,7 @@ namespace OpWeave.Core.Model
                     var requiredSupplied = false;
                     JsonValue? defaultValue = null;
                     string? description = null;
+                    var descriptionPresence = MemberPresence.Absent;
                     foreach (var member in obj.Properties())
                     {
                         var memberRaw = elementRaw + "." + member.Name;
@@ -1166,6 +1195,7 @@ namespace OpWeave.Core.Model
                                 break;
                             case "description":
                                 description = OptionalString(member.Value, memberRaw, memberName);
+                                descriptionPresence = NullPresence(member.Value);
                                 break;
                             default:
                                 UnknownMember(member.Name, memberRaw, memberName);
@@ -1176,7 +1206,10 @@ namespace OpWeave.Core.Model
                     {
                         Missing(elementRaw + ".required", elementPath + ".required");
                     }
-                    list.Add(new WorkflowInput(id!, type!, required, defaultValue, description));
+                    list.Add(new WorkflowInput(id!, type!, required, defaultValue, description)
+                    {
+                        DescriptionPresence = descriptionPresence,
+                    });
                 }
                 return list;
             }
@@ -1212,6 +1245,7 @@ namespace OpWeave.Core.Model
                     string? id = null;
                     PortRef? from = null;
                     string? description = null;
+                    var descriptionPresence = MemberPresence.Absent;
                     foreach (var member in obj.Properties())
                     {
                         var memberRaw = elementRaw + "." + member.Name;
@@ -1226,13 +1260,17 @@ namespace OpWeave.Core.Model
                                 break;
                             case "description":
                                 description = OptionalString(member.Value, memberRaw, memberName);
+                                descriptionPresence = NullPresence(member.Value);
                                 break;
                             default:
                                 UnknownMember(member.Name, memberRaw, memberName);
                                 break;
                         }
                     }
-                    list.Add(new WorkflowOutput(id!, from!, description));
+                    list.Add(new WorkflowOutput(id!, from!, description)
+                    {
+                        DescriptionPresence = descriptionPresence,
+                    });
                 }
                 return list;
             }
@@ -1307,9 +1345,11 @@ namespace OpWeave.Core.Model
                             break;
                         case "parameters":
                             node.Parameters = MapParameters(member.Value, memberRaw, memberName);
+                            node.ParametersPresence = NullPresence(member.Value);
                             break;
                         case "label":
                             node.Label = OptionalString(member.Value, memberRaw, memberName);
+                            node.LabelPresence = NullPresence(member.Value);
                             break;
                         case "policy":
                             node.Policy = MapPolicy(member.Value, memberRaw, memberName);
@@ -1409,6 +1449,8 @@ namespace OpWeave.Core.Model
                 }
                 int? timeoutSeconds = null;
                 int? maxAttempts = null;
+                var timeoutSecondsPresence = MemberPresence.Absent;
+                var maxAttemptsPresence = MemberPresence.Absent;
                 foreach (var member in obj.Properties())
                 {
                     var memberRaw = rawPath + "." + member.Name;
@@ -1417,16 +1459,22 @@ namespace OpWeave.Core.Model
                     {
                         case "timeoutSeconds":
                             timeoutSeconds = OptionalInt(member.Value, memberRaw, memberName);
+                            timeoutSecondsPresence = NullPresence(member.Value);
                             break;
                         case "maxAttempts":
                             maxAttempts = OptionalInt(member.Value, memberRaw, memberName);
+                            maxAttemptsPresence = NullPresence(member.Value);
                             break;
                         default:
                             UnknownMember(member.Name, memberRaw, memberName);
                             break;
                     }
                 }
-                return new NodePolicy(timeoutSeconds, maxAttempts);
+                return new NodePolicy(timeoutSeconds, maxAttempts)
+                {
+                    TimeoutSecondsPresence = timeoutSecondsPresence,
+                    MaxAttemptsPresence = maxAttemptsPresence,
+                };
             }
 
             private List<ControlEdge>? MapControlEdges(JToken token, string rawPath, string memberPath)

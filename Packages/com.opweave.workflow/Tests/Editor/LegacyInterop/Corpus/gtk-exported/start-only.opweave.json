@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0",
+  "id": "start-only",
+  "title": "Interop start only",
+  "nodes": [
+    {
+      "id": "start",
+      "operation": "core.start",
+      "version": 1
+    }
+  ],
+  "controlEdges": [],
+  "layout": {
+    "nodes": {
+      "start": {
+        "x": 0e0,
+        "y": 0e0
+      }
+    },
+    "notes": []
+  }
+}

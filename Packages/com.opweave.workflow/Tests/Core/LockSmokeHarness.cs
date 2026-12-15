@@ -317,24 +317,117 @@ namespace OpWeave.Core.Tests
         // compile-time path is <repo>/Packages/...; under Unity the package
         // compiles from <project>/Packages/... and the current directory is
         // the project root — every start walks up until dotnet/ appears.
-        private static string? FindHelperProject()
+        internal static string? FindHelperProject() =>
+            FindHelperProject(CandidateStarts());
+
+        // The upward walk probes only
+        // <level>/dotnet/OpWeave.LockSmoke/OpWeave.LockSmoke.csproj and
+        // climbs with Directory.GetParent until the filesystem root — or
+        // the root of the repository-shaped tree that owns the start: the
+        // nearest ancestor containing Packages/com.opweave.workflow, the
+        // layout an exact-SHA export and a checkout share. An export
+        // therefore resolves its own helper, and a helper-less export
+        // yields null instead of silently borrowing an enclosing mutable
+        // checkout's.
+        internal static string? FindHelperProject(IEnumerable<string?> starts)
         {
-            foreach (var start in CandidateStarts())
+            foreach (var dir in NormalizedStarts(starts))
             {
-                var dir = start;
-                for (var depth = 0; depth < 10 && dir is not null; depth++)
+                for (var level = dir;
+                    level is not null;
+                    level = ParentDirectory(level))
                 {
                     var candidate = Path.Combine(
-                        dir, "dotnet", "OpWeave.LockSmoke", "OpWeave.LockSmoke.csproj");
+                        level, "dotnet", "OpWeave.LockSmoke",
+                        "OpWeave.LockSmoke.csproj");
                     if (File.Exists(candidate))
                     {
                         return candidate;
                     }
-                    dir = Path.GetDirectoryName(dir);
+                    if (IsTreeRoot(level))
+                    {
+                        break;
+                    }
                 }
             }
             return null;
         }
+
+        // T-W1.7-09: a candidate start is normalized with Path.GetFullPath
+        // inside a narrow failure guard — on the legacy/Framework-profile
+        // BCL (Unity 6000.0/2022.3) a relative CallerFilePath-derived start
+        // such as "." made Path.GetDirectoryName throw ArgumentException
+        // before the later candidates were even tried. A start that is
+        // empty, invalid or cannot be normalized is skipped — never thrown
+        // out of the whole search — and the normalized set is
+        // de-duplicated so the same tree is not walked twice.
+        internal static IEnumerable<string> NormalizedStarts(
+            IEnumerable<string?> starts)
+        {
+            var seen = new HashSet<string>(PathComparer);
+            foreach (var start in starts)
+            {
+                var dir = NormalizeFullPath(start);
+                if (dir is not null && seen.Add(dir))
+                {
+                    yield return dir;
+                }
+            }
+        }
+
+        private static bool IsTreeRoot(string level) =>
+            Directory.Exists(
+                Path.Combine(level, "Packages", "com.opweave.workflow"));
+
+        private static string? NormalizeFullPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch (Exception e) when (IsPathFailure(e))
+            {
+                return null;
+            }
+        }
+
+        private static string? ParentDirectory(string path)
+        {
+            try
+            {
+                var parent = Directory.GetParent(path);
+                return parent is null ||
+                    PathComparer.Equals(parent.FullName, path)
+                    ? null
+                    : parent.FullName;
+            }
+            catch (Exception e) when (IsPathFailure(e))
+            {
+                return null;
+            }
+        }
+
+        // The failure family the BCL raises for unusable paths —
+        // ArgumentException for "." under the Framework profile and its
+        // siblings in GetFullPath/GetParent/GetCurrentDirectory:
+        // recoverable for the search, so the start or level is skipped
+        // and the walk moves on.
+        private static bool IsPathFailure(Exception e) =>
+            e is ArgumentException || e is NotSupportedException ||
+            e is PathTooLongException || e is IOException ||
+            e is UnauthorizedAccessException ||
+            e is System.Security.SecurityException;
+
+        // Windows paths compare case-insensitively; elsewhere the
+        // filesystem is case-sensitive and ordinal is correct.
+        private static readonly StringComparer PathComparer =
+            Path.DirectorySeparatorChar == '\\'
+                ? StringComparer.OrdinalIgnoreCase
+                : StringComparer.Ordinal;
 
         private static IEnumerable<string> CandidateStarts()
         {
@@ -344,10 +437,49 @@ namespace OpWeave.Core.Tests
                 yield return source;
             }
             yield return AppContext.BaseDirectory;
-            yield return Directory.GetCurrentDirectory();
+            var current = CurrentDirectory();
+            if (current is not null)
+            {
+                yield return current;
+            }
         }
 
-        private static string? SourceDirectory([CallerFilePath] string path = "") =>
-            string.IsNullOrEmpty(path) ? null : Path.GetDirectoryName(path);
+        private static string? SourceDirectory([CallerFilePath] string path = "")
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return null;
+            }
+            var dir = DirectoryName(path);
+            // A CallerFilePath whose directory cannot be taken — a bare
+            // filename, or a relative form the legacy BCL rejects — still
+            // yields the path itself: normalized, its parent walk is the
+            // current directory's own climb.
+            return string.IsNullOrEmpty(dir) ? path : dir;
+        }
+
+        private static string? DirectoryName(string path)
+        {
+            try
+            {
+                return Path.GetDirectoryName(path);
+            }
+            catch (Exception e) when (IsPathFailure(e))
+            {
+                return null;
+            }
+        }
+
+        private static string? CurrentDirectory()
+        {
+            try
+            {
+                return Directory.GetCurrentDirectory();
+            }
+            catch (Exception e) when (IsPathFailure(e))
+            {
+                return null;
+            }
+        }
     }
 }

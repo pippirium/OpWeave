@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using OpWeave.DocumentServices;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
 using UnityEditor.ShortcutManagement;
@@ -132,6 +133,54 @@ namespace OpWeave.GraphToolkit
             set;
         }
 
+        /// <summary>The main-menu path of the explicit arbitrary-path import (T-W5.3-22) the tests drive through <see cref="EditorApplication.ExecuteMenuItem"/>.</summary>
+        internal const string ToolsImportMenuPath =
+            "Tools/OpWeave/Import Graph JSON...";
+
+        /// <summary>The main-menu path of the explicit arbitrary-path export (T-W5.3-22) the tests drive through <see cref="EditorApplication.ExecuteMenuItem"/>.</summary>
+        internal const string ToolsExportMenuPath =
+            "Tools/OpWeave/Export Graph JSON...";
+
+        // The Project browser context-menu paths of the same commands.
+        private const string AssetsImportMenuPath =
+            "Assets/OpWeave/Import Graph JSON...";
+        private const string AssetsExportMenuPath =
+            "Assets/OpWeave/Export Graph JSON...";
+
+        /// <summary>
+        /// The import file picker's answer, or null for the production
+        /// default — <see cref="EditorUtility.OpenFilePanelWithFilters"/>.
+        /// Tests install a path and restore null afterwards; the installed
+        /// seam answers first — only with no provider does batch mode
+        /// resolve to "cancelled at the picker" rather than blocking.
+        /// </summary>
+        internal static Func<string?>? ImportPathProvider { get; set; }
+
+        /// <summary>
+        /// The export file picker's answer, or null for the production
+        /// default — <see cref="EditorUtility.SaveFilePanel"/>. Tests
+        /// install a path and restore null afterwards; the installed seam
+        /// answers first — only with no provider does batch mode resolve
+        /// to "cancelled at the picker" rather than blocking.
+        /// </summary>
+        internal static Func<string?>? ExportPathProvider { get; set; }
+
+        /// <summary>
+        /// The export overwrite confirmation's answer, or null for the
+        /// production default — the
+        /// <see cref="EditorUtility.DisplayDialog"/> modal. Tests install
+        /// a scripted answer and restore null afterwards; the installed
+        /// seam answers first — only with no provider does batch mode
+        /// resolve to <see cref="DocumentSyncChoice.Cancel"/>, so an
+        /// unattended export can never silently overwrite (SPEC §0.6
+        /// SG-17).
+        /// </summary>
+        internal static Func<DocumentSyncCheck, DocumentSyncChoice>? ExportChoiceProvider
+        {
+            get;
+            set;
+        }
+
         // ── The explicit command ──────────────────────────────────────
 
         /// <summary>The <c>Tools &gt; OpWeave &gt; Save Graph JSON</c> menu entry.</summary>
@@ -157,6 +206,34 @@ namespace OpWeave.GraphToolkit
         /// </summary>
         [Shortcut(ShortcutName)]
         private static void SaveGraphJsonShortcut() => SaveSelectedGraphJson();
+
+        /// <summary>The <c>Tools &gt; OpWeave &gt; Import Graph JSON...</c> menu entry (T-W5.3-22).</summary>
+        [MenuItem(ToolsImportMenuPath)]
+        private static void ImportGraphJsonMenu() => ImportSelectedGraphJson();
+
+        [MenuItem(ToolsImportMenuPath, true)]
+        private static bool ImportGraphJsonMenuValidate() => HasGraphSelection();
+
+        /// <summary>The <c>Tools &gt; OpWeave &gt; Export Graph JSON...</c> menu entry (T-W5.3-22).</summary>
+        [MenuItem(ToolsExportMenuPath)]
+        private static void ExportGraphJsonMenu() => ExportSelectedGraphJson();
+
+        [MenuItem(ToolsExportMenuPath, true)]
+        private static bool ExportGraphJsonMenuValidate() => HasGraphSelection();
+
+        /// <summary>The <c>Assets &gt; OpWeave &gt; Import Graph JSON...</c> context entry.</summary>
+        [MenuItem(AssetsImportMenuPath)]
+        private static void ImportGraphJsonContextMenu() => ImportSelectedGraphJson();
+
+        [MenuItem(AssetsImportMenuPath, true)]
+        private static bool ImportGraphJsonContextValidate() => HasGraphSelection();
+
+        /// <summary>The <c>Assets &gt; OpWeave &gt; Export Graph JSON...</c> context entry.</summary>
+        [MenuItem(AssetsExportMenuPath)]
+        private static void ExportGraphJsonContextMenu() => ExportSelectedGraphJson();
+
+        [MenuItem(AssetsExportMenuPath, true)]
+        private static bool ExportGraphJsonContextValidate() => HasGraphSelection();
 
         // The command body every entry shares (SPEC §H7 item 3): for each
         // selected .opweavegraph, hand the same in-memory instance the open
@@ -189,6 +266,202 @@ namespace OpWeave.GraphToolkit
                 graph,
                 GraphJsonSync.OpenChoiceProvider ??
                     GraphJsonSyncDialog.ShowConflictPrompt);
+
+        // ── The explicit arbitrary-path commands (T-W5.3-22) ──────────
+        //
+        // The human's one-shot copy entries: Import reads and validates
+        // the file the picker returns before anything mutates, Export
+        // writes at the picked path only under the explicit-copy rules —
+        // never an implicit target, never the graph's linked path, never
+        // a silent overwrite. A picker cancel is a neutral Cancelled;
+        // a result that did not complete is reported once with the same
+        // fixed-warning discipline as the save. Neither entry touches the
+        // link, the baseline or any synchronization state.
+
+        private static void ImportSelectedGraphJson()
+        {
+            foreach (var path in SelectedGraphPaths())
+            {
+                var graph = GraphDatabase.LoadGraph<OpWeaveGraph>(path);
+                if (graph is null)
+                {
+                    continue;
+                }
+                var result = ImportJsonForGraph(graph);
+                ReportIfTransferIncomplete("Import Graph JSON", graph, result);
+            }
+        }
+
+        private static void ExportSelectedGraphJson()
+        {
+            foreach (var path in SelectedGraphPaths())
+            {
+                var graph = GraphDatabase.LoadGraph<OpWeaveGraph>(path);
+                if (graph is null)
+                {
+                    continue;
+                }
+                var result = ExportJsonForGraph(graph);
+                ReportIfTransferIncomplete("Export Graph JSON", graph, result);
+            }
+        }
+
+        // The per-graph import: pick the file (the explicit human
+        // selection), then the engine's validate-then-apply. A picker
+        // cancel reports nothing — the human's own answer — and changes
+        // nothing.
+        internal static GraphJsonSyncResult ImportJsonForGraph(OpWeaveGraph graph)
+        {
+            var selected = SelectImportPath();
+            if (string.IsNullOrEmpty(selected))
+            {
+                return new GraphJsonSyncResult(
+                    new DocumentSyncCheck(
+                        DocumentSyncState.Unlinked, null, null, null),
+                    GraphJsonSyncOutcome.Cancelled, false,
+                    DocumentSyncChoice.Cancel, null);
+            }
+            return GraphJsonSync.ImportJsonFrom(graph, selected!);
+        }
+
+        // The per-graph export: pick the target, then the engine's
+        // evaluate → confirm → bound-publish loop with the overwrite
+        // confirmation seam (the modal in production). A picker cancel
+        // reports nothing.
+        internal static GraphJsonSyncResult ExportJsonForGraph(OpWeaveGraph graph)
+        {
+            var selected = SelectExportPath(graph);
+            if (string.IsNullOrEmpty(selected))
+            {
+                return new GraphJsonSyncResult(
+                    new DocumentSyncCheck(
+                        DocumentSyncState.Unlinked, null, null, null),
+                    GraphJsonSyncOutcome.Cancelled, false,
+                    DocumentSyncChoice.Cancel, null);
+            }
+            return GraphJsonSync.ExportJsonTo(
+                graph, selected!,
+                ExportChoiceProvider ?? PromptExportOverwrite);
+        }
+
+        // The production import picker: a file-open panel filtered to the
+        // workflow JSON form; the returned path may live anywhere —
+        // inside or outside the project — because the human explicitly
+        // selected it for this copy. Batch mode has no picker and cancels.
+        private static string? SelectImportPath()
+        {
+            if (ImportPathProvider is { } provider)
+            {
+                return provider();
+            }
+            if (Application.isBatchMode)
+            {
+                return null;
+            }
+            return EditorUtility.OpenFilePanelWithFilters(
+                "Import Workflow JSON",
+                "",
+                new[] { "OpWeave workflow JSON", "opweave.json,json", "All files", "*" });
+        }
+
+        // The production export picker: a save panel named for the graph's
+        // own .opweave.json form; the chosen path may live anywhere —
+        // inside or outside the project — because the human explicitly
+        // selected it for this copy. Batch mode has no picker and cancels.
+        private static string? SelectExportPath(OpWeaveGraph graph)
+        {
+            if (ExportPathProvider is { } provider)
+            {
+                return provider();
+            }
+            if (Application.isBatchMode)
+            {
+                return null;
+            }
+            return EditorUtility.SaveFilePanel(
+                "Export Workflow JSON",
+                "",
+                DefaultExportFileName(graph),
+                "json");
+        }
+
+        // The save panel's suggested name: the graph asset's stem with the
+        // .opweave.json form — "graph.opweavegraph" → "graph.opweave.json".
+        private static string DefaultExportFileName(OpWeaveGraph graph)
+        {
+            var stem = System.IO.Path.GetFileNameWithoutExtension(
+                GraphAssetPathOrFallback(graph));
+            return string.IsNullOrEmpty(stem)
+                ? "workflow.opweave.json"
+                : stem + ".opweave.json";
+        }
+
+        // The production overwrite confirmation (T-W5.3-22): the modal
+        // asks whether the presented existing file may be replaced — its
+        // answer binds to the check's presented byte revision, so a file
+        // that changed since the read is never silently overwritten. In
+        // batch mode — where no modal answer exists — it resolves to
+        // Cancel, so an unattended export never overwrites (SPEC §0.6
+        // SG-17).
+        private static DocumentSyncChoice PromptExportOverwrite(DocumentSyncCheck check)
+        {
+            if (Application.isBatchMode)
+            {
+                return DocumentSyncChoice.Cancel;
+            }
+            return EditorUtility.DisplayDialog(
+                    "OpWeave workflow JSON export",
+                    "A file already exists at the selected export path. " +
+                        "Overwrite it with the graph's workflow JSON?",
+                    "Overwrite",
+                    "Cancel")
+                ? DocumentSyncChoice.OverwriteJson
+                : DocumentSyncChoice.Cancel;
+        }
+
+        // The surface-refused-results rule for the copy commands (SPEC
+        // §H7 item 3): a refused, I/O-failed or baseline-missing result
+        // is reported once with the command's name and an actionable
+        // cause — never silence and never a success report. Imported and
+        // Exported outcomes and the human's own Cancel (at the picker or
+        // the confirmation) are not reported.
+        private static void ReportIfTransferIncomplete(
+            string command, OpWeaveGraph graph, GraphJsonSyncResult result)
+        {
+            if (result.Outcome != GraphJsonSyncOutcome.Refused)
+            {
+                return;
+            }
+            Debug.LogWarning(
+                command + " did not complete for " +
+                GraphAssetPathOrFallback(graph) + ": " +
+                TransferIncompleteReason(result) +
+                ". Resolve the cause, then run OpWeave > " + command + " again.");
+        }
+
+        private static string TransferIncompleteReason(GraphJsonSyncResult result)
+        {
+            var message = result.Check.ErrorMessage;
+            if (!string.IsNullOrEmpty(message))
+            {
+                return message!;
+            }
+            if (result.Check.State == DocumentSyncState.InvalidJson)
+            {
+                return "the JSON file does not parse as a workflow " +
+                    "document; repair or remove it";
+            }
+            if (result.Check.State == DocumentSyncState.Missing)
+            {
+                return "the selected file does not exist";
+            }
+            if (result.Check.State == DocumentSyncState.UnemittableDocument)
+            {
+                return "the graph carries content it cannot re-emit " +
+                    "unambiguously";
+            }
+            return "the selected file could not be used";
+        }
 
         // The .opweavegraph assets of the current selection — the command's
         // operand set for all three entries.
@@ -275,12 +548,12 @@ namespace OpWeave.GraphToolkit
             {
                 return "the graph's recorded sync baseline could not be read";
             }
-            if (result.Check.State == GraphJsonSyncState.InvalidJson)
+            if (result.Check.State == DocumentSyncState.InvalidJson)
             {
                 return "the JSON file does not parse as a workflow " +
                     "document; repair or remove it";
             }
-            if (result.Check.State == GraphJsonSyncState.UnemittableGraph)
+            if (result.Check.State == DocumentSyncState.UnemittableDocument)
             {
                 return "the graph carries content it cannot re-emit " +
                     "unambiguously";
@@ -484,6 +757,9 @@ namespace OpWeave.GraphToolkit
             s_postprocessNotified.Clear();
             s_commandNotified.Clear();
             QuitGuardChoiceProvider = null;
+            ImportPathProvider = null;
+            ExportPathProvider = null;
+            ExportChoiceProvider = null;
         }
     }
 

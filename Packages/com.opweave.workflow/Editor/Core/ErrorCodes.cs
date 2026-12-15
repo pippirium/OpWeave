@@ -129,11 +129,13 @@ namespace OpWeave.Core
         public const string OW_OP_020 = "OW-OP-020"; // SG-11 Plan environment identifier unobtainable (rejects new Plan/Run)
         public const string OW_RUN_013 = "OW-RUN-013"; // change to a definition used by an unfinished Run rejected
         public const string OW_RUN_014 = "OW-RUN-014"; // Agent cancel_workflow on a Run state that cannot be cancelled
+        public const string OW_RUN_015 = "OW-RUN-015"; // recovery environment identifiers differ or cannot be captured
         public const string OW_CFG_001 = "OW-CFG-001"; // settings JSON parse failure / unknown version
         public const string OW_CFG_002 = "OW-CFG-002"; // invalid value for a known settings key
         public const string OW_CFG_003 = "OW-CFG-003"; // unknown settings key ignored (preserved on human save)
         public const string OW_CFG_004 = "OW-CFG-004"; // settings v1 migrated to v2 in memory
         public const string OW_CFG_005 = "OW-CFG-005"; // code.write=allow corrected to ask (warning, once)
+        public const string OW_CFG_006 = "OW-CFG-006"; // v1 customOperationTrust contradicts explicit extensions values
 
         // ── Reserved numbers and documentation-only aliases — never emitted ────
         // Kept as constants only so callers/tests refer to them without hand-typed strings;
@@ -241,11 +243,13 @@ namespace OpWeave.Core
             E(OW_OP_020, Severity.Error, false),
             E(OW_RUN_013, Severity.Error, false),
             E(OW_RUN_014, Severity.Error, false),
+            E(OW_RUN_015, Severity.Error, false),
             E(OW_CFG_001, Severity.Error, false),
             E(OW_CFG_002, Severity.Error, false),
             E(OW_CFG_003, Severity.Warning, false),
             E(OW_CFG_004, Severity.Warning, false),
             E(OW_CFG_005, Severity.Warning, false),
+            E(OW_CFG_006, Severity.Error, false),
         };
 
         private static readonly IReadOnlyDictionary<string, ErrorCodeInfo> s_byCode = BuildIndex();

@@ -233,6 +233,14 @@ namespace OpWeave.Operations
             {
                 return StepResult.Failed(guarded);
             }
+            // The §G4 causality record opens before Client.Add is issued —
+            // the resolve's compile/import busy is attributable to this
+            // (Run, step, attempt) from its first edge; InitialToken then
+            // attaches the Request's same-domain identity to the record.
+            // A registry name pins the resolved package's own folder for
+            // the coverage judgement; a Git add learns it at Success.
+            BusyAttribution.Begin(
+                BusyAttribution.Kind.PackageAdd, packageName: source?.PackageName);
             return StepResult.Waiting(_issueAdd(id), WaitingForLabel);
         }
 

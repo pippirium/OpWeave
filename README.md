@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.2**, licensed under [Apache License 2.0](LICENSE).
+OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.3**, licensed under [Apache License 2.0](LICENSE).
 
 ## Windows v1 capabilities
 
@@ -19,10 +19,10 @@ OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets y
 ## Requirements
 
 - **Operating system:** Windows 11 x64
-- **Verified Unity Editor:** 6000.5.11f1
+- **Verified Unity Editors:** 6000.0.67f1 and 6000.5.11f1
 - **Package manifest floor:** Unity `6000.0`
 - **Graph Toolkit authoring UI:** Unity 6000.5 or newer; the verified configuration is 6000.5.11f1
-- **Compatibility verification:** Unity 6000.0.85f1 covers the non-Graph-Toolkit package surface only
+- **Editor lanes:** Unity 6000.0.67f1 uses the legacy editor; Graph Toolkit authoring is verified on Unity 6000.5.11f1.
 - macOS and Linux are **not supported in v1** (see Known limitations).
 
 The manifest floor is a compile floor, not the verified support target. Do not treat Graph Toolkit GUI functionality as supported on Unity 6000.0.
@@ -36,7 +36,7 @@ Add the package through a Git URL pinned to the release tag:
 3. Enter:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
    ```
 
 The package declares its dependencies (`com.unity.nuget.newtonsoft-json`, `com.unity.nuget.mono-cecil`) so they resolve automatically from the Unity registry.
@@ -48,6 +48,7 @@ To upgrade, change the tag in the Git URL and reinstall or update the package. R
 Older releases remain available at:
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.0
 ```
@@ -108,6 +109,16 @@ An operation implementation normally derives from `OperationBase`, declares its 
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON schemas, sample workflows, templates (Unity-ignored folders) |
 | `Tests` | Package test assemblies and vendored test-only plugin binaries |
 
+## What changed in 0.1.3
+
+Version 0.1.3 strengthens recovery across Editor process boundaries:
+
+- Compile recovery requires durable completion evidence before reporting completion; uncertain state moves to NeedsReview for a human decision.
+- Recovery validates the captured environment before resuming and fails closed when it differs from the expected state.
+- Verified on Windows 11 x64 with Unity 6000.0.67f1 and 6000.5.11f1. Graph Toolkit authoring is supported on the 6000.5 lane.
+
+Known limitations and deferred work remain documented in docs/releases/v0.1.3.md.
+
 ## What changed in 0.1.2
 
 Version 0.1.2 is a backwards-compatible patch release:
@@ -139,7 +150,8 @@ No existing public API, operation/type ID, plan hash, journal format, or setting
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| 0.1.2 | Current public release | Safer JSON save locking, settings-write retry, destroyed-object and deleted-asset corrections, prefab-unpack evidence safety, malformed graph-carrier diagnostics, Unity 6000.0 compatibility verification |
+| 0.1.3 | Current public release | Safer process-boundary recovery, fail-closed environment verification, dual-Editor acceptance |
+| 0.1.2 | Previous public release | Safer JSON save locking, settings-write retry, destroyed-object and deleted-asset corrections, prefab-unpack evidence safety, malformed graph-carrier diagnostics, Unity 6000.0 compatibility verification |
 | 0.1.1 | Previous public release | Project Browser graph creation, runner lock handoff fix, preflight pending-input fixes, stability and acceptance improvements |
 | 0.1.0 | Previous public release | Initial Windows v1 public package transfer |
 
@@ -157,4 +169,4 @@ OpWeave-authored code and documentation are licensed under the [Apache License, 
 
 ## Provenance
 
-Version `0.1.2` corresponds to the accepted Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; Stage A-D acceptance evidence referenced there). `0.1.2` identifies one immutable product payload; corrections ship under a later version, never a retargeted tag.
+Version `0.1.3` corresponds to the accepted Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; acceptance evidence is identified by the recorded manifest hash). `0.1.3` identifies one immutable product payload; corrections ship under a later version, never by moving an existing tag.

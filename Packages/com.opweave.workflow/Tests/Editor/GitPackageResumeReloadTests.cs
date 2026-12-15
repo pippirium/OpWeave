@@ -160,6 +160,12 @@ namespace OpWeave.UnityAdapter.Tests
         private static string LockBackupPath =>
             Path.Combine(BackupDir, "orig-packages-lock.json");
 
+        // Persistent evidence copies live outside both cleanup roots so the
+        // normal teardown still deletes the live probe while the exported
+        // Library tree retains what recovery actually saw.
+        private static string EvidenceRoot =>
+            Path.Combine(ProjectRoot, "Library", "OpWeaveGitResumeEvidence");
+
         // The trusted fixture root the harness exports before the
         // Editor launches — RequireHarnessEnvironment Assert.Fails the
         // test before any use if it is unset, and the armed
@@ -1276,6 +1282,51 @@ namespace OpWeave.UnityAdapter.Tests
             return null;
         }
 
+        // ---------- evidence preservation ----------
+
+        // Observability only: copy the live probe and project snapshots
+        // before recovery assertions and before teardown cleanup. The copy
+        // never writes inside the probe root and never gates an assertion;
+        // a copy failure is logged in the test output instead of changing
+        // the scenario outcome.
+        private static void PreserveEvidence(
+            string label,
+            string? runId,
+            RunnerHostFixture? fixture = null,
+            RunRecoveryReport? report = null) =>
+            GitPackageReloadEvidence.Preserve(
+                EvidenceRoot,
+                ProbeDir,
+                StoreRoot,
+                BackupDir,
+                ManifestPath,
+                LockPath,
+                TestContext.CurrentContext.Test.Name,
+                label,
+                runId,
+                Array.Empty<string>(),
+                Crumb,
+                fixture,
+                report);
+
+        private static string? TryReadProbeRunId()
+        {
+            try
+            {
+                if (!File.Exists(StateFile))
+                {
+                    return null;
+                }
+                var text = EditorProcessHarness.ReadAllTextShared(StateFile);
+                var first = text.Split('\n').FirstOrDefault();
+                return string.IsNullOrEmpty(first) ? null : first.TrimEnd('\r');
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         // ---------- setUp / tearDown ----------
 
         // The T-W4.3-01 cleanup contract: the exclusion this process
@@ -1467,6 +1518,9 @@ namespace OpWeave.UnityAdapter.Tests
                 Crumb("teardown outcome unavailable: " + e.Message);
             }
             LogAssert.ignoreFailingMessages = true;
+            // Preserve the final pre-cleanup view on pass and failure
+            // alike before the nonce drop lets cleanup delete the probe.
+            PreserveEvidence("teardown-entry", TryReadProbeRunId());
             // The test is over — drop the live-state nonce so the
             // cleanup below really does reclaim the probe root.
             DisarmProbeNonce();
@@ -1999,15 +2053,36 @@ namespace OpWeave.UnityAdapter.Tests
         private static void DisarmExpectedResolveErrors() =>
             LogAssert.ignoreFailingMessages = false;
 
+        // The install wait: a Client.Add request is asynchronous
+        // real-time work — a git resolution queued on a still-settling
+        // post-reload domain only begins once the editor is quiet, so
+        // the wait is bounded by wall clock like every other settle in
+        // the class, never by a frame count (unthrottled batchmode
+        // frames expire in seconds — the 12000-frame guard could run
+        // out in about 2.5 s of real time). A genuine stall still
+        // fails loud and names the manifest evidence the request left
+        // behind; a successful wait leaves one crumb with its elapsed
+        // seconds and frames for the verification log.
         private static IEnumerator WaitForInstallRegistered()
         {
-            var guard = 0;
-            while (!PackageInstalled(FixturePackage) && guard++ < 12000)
+            var start = EditorApplication.timeSinceStartup;
+            var deadline = start + WaitTimeoutSec;
+            var frames = 0;
+            while (!PackageInstalled(FixturePackage) &&
+                   EditorApplication.timeSinceStartup < deadline)
             {
+                frames++;
                 yield return null;
             }
+            var elapsed = (EditorApplication.timeSinceStartup - start)
+                .ToString("0.0",
+                    System.Globalization.CultureInfo.InvariantCulture);
             Assert.IsTrue(PackageInstalled(FixturePackage),
-                "the fixture install never registered the package");
+                "the fixture install never registered the package " +
+                "(manifest dep: " + (ManifestDep(FixturePackage) ?? "<none>") +
+                ", elapsed " + elapsed + " s)");
+            Crumb("install registered after " + elapsed +
+                " s (" + frames + " frames)");
         }
 
         // ---------- the production Operation, wired for the fixture ----------
@@ -2334,6 +2409,21 @@ namespace OpWeave.UnityAdapter.Tests
                 // live host must stop ticking before the cut, or later
                 // records land past it (the T-W4.3-03 guard).
                 s_phase1Fixture?.Host.Uninstall();
+                // Uninstall stops ticks and the lifecycle flush, but the
+                // old domain's Console attribution and the §G4 captures'
+                // immediate-flush bindings are still volatile memory. The
+                // cut below rewinds the journal to the interruption point;
+                // a package-resolution error raised by the tamper or marker
+                // refresh is future relative to that point. Left bound, the
+                // capture can append it with the pre-cut NextSeq and flush it
+                // after the rewrite, manufacturing a seq gap the fresh domain
+                // then correctly refuses as OW-STORE-002. Detach only those
+                // volatile bindings — the real reload drops them anyway — so
+                // nothing after the cut can make such a future record durable.
+                // The manifest/lock/registered evidence rows themselves are
+                // unchanged.
+                ImportErrorCapture.BindStepLog(null, -1, null);
+                CompileErrorCapture.BindStepLog(null, -1, null, null);
                 s_phase1Fixture = null;
                 if (expectInstalled)
                 {
@@ -2398,7 +2488,9 @@ namespace OpWeave.UnityAdapter.Tests
                 fixture = new RunnerHostFixture(StoreRoot);
                 RegisterGitAddOps(fixture, issueAdd, recordToken);
                 fixture.Editor.IsCompiling = EditorApplication.isCompiling;
+                PreserveEvidence(phaseId + "-pre-recovery", runId);
                 var report = Recover(fixture);
+                PreserveEvidence(phaseId + "-post-recovery", runId, fixture, report);
                 Assert.IsTrue(report.ExclusionHeld);
                 var result = verify(fixture, runId, report);
                 fixture.Dispose();

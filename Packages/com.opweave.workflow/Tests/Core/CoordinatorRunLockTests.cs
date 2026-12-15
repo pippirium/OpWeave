@@ -690,5 +690,121 @@ namespace OpWeave.Core.Tests
             Assert.AreEqual(
                 0, Directory.GetFiles(_root, "*" + ".opweave-tmp").Length);
         }
+
+        // ── lock.json durable publish (T-W1.7-10) ──────────────────────
+
+        // lock.json is the §F4 recovery input: its publish is the durable
+        // rename — the directory entry is durable when the call returns —
+        // and it still runs inside the held OS critical section. Recorded
+        // through the publish seam, which forwards to the real
+        // DurableRename.Move.
+        [Test]
+        public void LockJsonPublishIsTheDurableRenameInsideTheHeldSection()
+        {
+            var held = Acquire(_root);
+            try
+            {
+                var publishes = new System.Collections.Generic.List<string>();
+                var heldAtPublish = false;
+                held.StatePublishStep = (temp, path) =>
+                {
+                    publishes.Add(Path.GetFileName(path));
+                    heldAtPublish |= OsOpenDenied(LockPath);
+                    DurableRename.Move(temp, path);
+                };
+
+                var state = RunLockState.AcquiredNow(Identifiers.NewRunId(), Session);
+                Assert.IsTrue(held.WriteState(state).Ok);
+                Assert.AreEqual(1, publishes.Count,
+                    "one durable publish per lock.json update");
+                Assert.AreEqual(CoordinatorRunLock.StateFileName, publishes[0]);
+                Assert.IsTrue(heldAtPublish,
+                    "the durable publish must run while the OS exclusion is held");
+
+                var read = held.ReadState();
+                Assert.IsTrue(read.Ok);
+                Assert.AreEqual(state, read.Value);
+
+                Assert.IsTrue(held.Release().Ok);
+                Assert.AreEqual(2, publishes.Count,
+                    "the emptying publish goes through the same durable rename");
+                Assert.AreEqual(0, new FileInfo(StatePath).Length,
+                    "lock.json is emptied before release");
+            }
+            finally
+            {
+                held.Dispose();
+            }
+        }
+
+        // A transient publish failure retries inside the bounded loop,
+        // then the durable rename lands — the same fail-closed bounded
+        // retry as the file replaces.
+        [Test]
+        public void TransientLockJsonPublishRetriesWithinTheBound()
+        {
+            var held = Acquire(_root);
+            try
+            {
+                var calls = 0;
+                held.StatePublishStep = (temp, path) =>
+                {
+                    calls++;
+                    if (calls == 1)
+                    {
+                        throw new IOException(
+                            "injected transient", unchecked((int)0x80070020));
+                    }
+                    DurableRename.Move(temp, path);
+                };
+                Assert.IsTrue(held.WriteState(
+                    RunLockState.AcquiredNow(Identifiers.NewRunId(), Session)).Ok);
+                Assert.AreEqual(2, calls,
+                    "the transient publish failure retries once then lands");
+                Assert.IsTrue(held.Release().Ok);
+            }
+            finally
+            {
+                held.Dispose();
+            }
+        }
+
+        // A publish failure is fail-closed: OW-STORE-001, a non-transient
+        // failure is not retried, the orphaned temp file is removed, and
+        // the OS exclusion stays held so the caller can retry — only a
+        // successful emptying may drop the handle.
+        [Test]
+        public void FailedLockJsonPublishKeepsTheExclusionAndReportsOwStore001()
+        {
+            var held = Acquire(_root);
+            try
+            {
+                var calls = 0;
+                held.StatePublishStep = (temp, path) =>
+                {
+                    calls++;
+                    throw new IOException("injected", unchecked((int)0x80070002));
+                };
+                var written = held.WriteState(
+                    RunLockState.AcquiredNow(Identifiers.NewRunId(), Session));
+                Assert.IsFalse(written.Ok);
+                Assert.AreEqual("OW-STORE-001", written.Diagnostics[0].Code);
+                Assert.AreEqual(1, calls,
+                    "a non-transient publish failure is not retried");
+                Assert.IsTrue(OsOpenDenied(LockPath),
+                    "a failed publish must leave the OS exclusion held");
+                Assert.AreEqual(
+                    0, Directory.GetFiles(_root, "*" + ".opweave-tmp").Length,
+                    "the orphaned temp file is removed");
+
+                held.StatePublishStep = null;
+                Assert.IsTrue(held.Release().Ok,
+                    "with the publish restored the held lock releases normally");
+            }
+            finally
+            {
+                held.Dispose();
+            }
+        }
     }
 }

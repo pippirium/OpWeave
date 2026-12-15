@@ -52,7 +52,8 @@ namespace OpWeave.Core.Persistence
             int? lastStepIndex = null,
             int? reviewRetryStep = null,
             string? cancelReason = null,
-            string? creationSession = null)
+            string? creationSession = null,
+            bool runStarted = false)
         {
             RunId = runId;
             Plan = plan;
@@ -71,6 +72,7 @@ namespace OpWeave.Core.Persistence
             ReviewRetryStep = reviewRetryStep;
             CancelReason = cancelReason;
             CreationSession = creationSession;
+            RunStarted = runStarted;
         }
 
         /// <summary>The Run identifier the snapshot was loaded under.</summary>
@@ -81,6 +83,13 @@ namespace OpWeave.Core.Persistence
 
         /// <summary>The Run state the journal records end in (SPEC §E1).</summary>
         public RunState State { get; }
+
+        /// <summary>
+        /// True once the journal carries RunStarted. Internal-only recovery
+        /// knowledge: the strict-recovery pre-start NeedsReview path uses it
+        /// to write the owed start record only after a human retry decision.
+        /// </summary>
+        internal bool RunStarted { get; }
 
         /// <summary>
         /// The last recorded state of every step the journal mentions, ordered

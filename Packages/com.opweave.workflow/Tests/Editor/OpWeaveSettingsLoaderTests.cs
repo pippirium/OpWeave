@@ -470,8 +470,60 @@ namespace OpWeave.UnityAdapter.Tests
         [Test]
         public void CustomOperationTrustReviewMigratesToEmptyWhitelistMode()
         {
-            // Even a populated extensions.whitelist ends empty: review is migrated
-            // safe-side so no extension is registered until a human lists it.
+            // Review migrates safe-side: whitelist mode with an empty whitelist,
+            // so no extension is registered until a human lists it.
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"review\"}");
+
+            Assert.IsTrue(result.Ok);
+            var settings = result.Value!;
+            Assert.That(settings.DiscoveryMode, Is.EqualTo(DiscoveryMode.Whitelist));
+            Assert.That(settings.WhitelistedOperations, Is.Empty);
+            Assert.That(settings.WhitelistedTypeProviders, Is.Empty);
+            AssertSingle(result, ErrorCodes.OW_CFG_004, Severity.Warning);
+        }
+
+        [Test]
+        public void HybridReviewWithEmptyWhitelistArraysMigratesWithoutConflict()
+        {
+            // Explicitly empty whitelist arrays hold no entries, so nothing
+            // contradicts the review migration's empty whitelist (SPEC §H4.1).
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"review\",\"extensions\":" +
+                "{\"discoveryMode\":\"whitelist\",\"whitelist\":{\"operations\":[]," +
+                "\"typeProviders\":[]}}}");
+
+            Assert.IsTrue(result.Ok);
+            Assert.That(WithCode(result, ErrorCodes.OW_CFG_006), Is.Empty);
+            Assert.That(result.Value!.DiscoveryMode, Is.EqualTo(DiscoveryMode.Whitelist));
+            Assert.That(result.Value.WhitelistedOperations, Is.Empty);
+            AssertSingle(result, ErrorCodes.OW_CFG_004, Severity.Warning);
+        }
+
+        // ── Hybrid contradiction matrix (SPEC §H4.1, owner decision OD-03): a v1
+        //    file with a valid customOperationTrust and an explicit extensions
+        //    object fails closed as OW-CFG-006 when the explicit values
+        //    contradict the migration — never a permissive silent pick. ────────
+
+        [TestCase("auto", "whitelist")]
+        [TestCase("review", "auto")]
+        public void HybridConflictingDiscoveryModeYieldsOwCfg006(string trust, string explicitMode)
+        {
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"" + trust +
+                "\",\"extensions\":{\"discoveryMode\":\"" + explicitMode + "\"}}");
+
+            Assert.IsFalse(result.Ok);
+            Assert.That(result.Value, Is.Null,
+                "No settings object leaves the error channel; standard Operations only.");
+            AssertSingle(
+                result, ErrorCodes.OW_CFG_006, Severity.Error, "$.extensions.discoveryMode");
+            AssertSingle(result, ErrorCodes.OW_CFG_004, Severity.Warning);
+        }
+
+        [Test]
+        public void HybridReviewWithWhitelistOperationEntriesYieldsOwCfg006()
+        {
             var result = OpWeaveSettingsLoader.Parse(@"{
   ""version"": 1,
   ""customOperationTrust"": ""review"",
@@ -480,12 +532,144 @@ namespace OpWeave.UnityAdapter.Tests
       ""operationId"": ""o"", ""version"": 1 } ] } }
 }");
 
+            Assert.IsFalse(result.Ok);
+            Assert.That(result.Value, Is.Null);
+            AssertSingle(result, ErrorCodes.OW_CFG_006, Severity.Error, "$.extensions.whitelist");
+        }
+
+        [Test]
+        public void HybridReviewWithTypeProviderEntriesYieldsOwCfg006()
+        {
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"review\",\"extensions\":" +
+                "{\"whitelist\":{\"typeProviders\":[{\"packageId\":\"p\"," +
+                "\"providerId\":\"q\"}]}}}");
+
+            Assert.IsFalse(result.Ok);
+            Assert.That(result.Value, Is.Null);
+            AssertSingle(result, ErrorCodes.OW_CFG_006, Severity.Error, "$.extensions.whitelist");
+        }
+
+        [TestCase("auto", "weak")]
+        [TestCase("auto", "full")]
+        [TestCase("review", "weak")]
+        public void HybridExplicitIntegrityLevelYieldsOwCfg006(string trust, string level)
+        {
+            // v1 has no integrityLevel concept: even the weak default is a
+            // contradiction when written explicitly next to a valid trust.
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"customOperationTrust\":\"" + trust +
+                "\",\"extensions\":{\"integrityLevel\":\"" + level + "\"}}");
+
+            Assert.IsFalse(result.Ok);
+            Assert.That(result.Value, Is.Null);
+            AssertSingle(
+                result, ErrorCodes.OW_CFG_006, Severity.Error, "$.extensions.integrityLevel");
+        }
+
+        [Test]
+        public void HybridOwCfg006NamesBothKeysAndGuidesV1KeyRemoval()
+        {
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"auto\"," +
+                "\"extensions\":{\"discoveryMode\":\"whitelist\"}}");
+
+            var diagnostic = WithCode(result, ErrorCodes.OW_CFG_006).Single();
+            Assert.That(diagnostic.Message,
+                Does.Contain("customOperationTrust").And.Contain("\"auto\"")
+                    .And.Contain("extensions.discoveryMode").And.Contain("\"whitelist\""));
+            Assert.That(diagnostic.Hint, Does.Contain("customOperationTrust"));
+        }
+
+        [Test]
+        public void HybridReportsOneOwCfg006PerContradiction()
+        {
+            // trust "review" with a differing mode, whitelist entries and an
+            // explicit integrityLevel: three contradictions, three diagnostics.
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"review\",\"extensions\":" +
+                "{\"discoveryMode\":\"auto\",\"integrityLevel\":\"weak\",\"whitelist\":" +
+                "{\"operations\":[{\"packageId\":\"p\",\"assemblyName\":\"A\"," +
+                "\"operationId\":\"o\",\"version\":1}]}}}");
+
+            Assert.IsFalse(result.Ok);
+            Assert.That(
+                WithCode(result, ErrorCodes.OW_CFG_006).Select(d => d.JsonPath),
+                Is.EqualTo(new[]
+                {
+                    "$.extensions.discoveryMode",
+                    "$.extensions.whitelist",
+                    "$.extensions.integrityLevel",
+                }));
+        }
+
+        [Test]
+        public void HybridConflictingFileBytesAreUnchangedByLoad()
+        {
+            var fixture = "{\"version\":1,\"customOperationTrust\":\"auto\"," +
+                "\"extensions\":{\"discoveryMode\":\"whitelist\"}}";
+            var path = WriteFixture("OpWeaveSettings.json", fixture);
+            var before = File.ReadAllBytes(path);
+
+            var result = OpWeaveSettingsLoader.Load(path);
+
+            Assert.IsFalse(result.Ok);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before),
+                "A failed load never rewrites the settings file.");
+        }
+
+        [Test]
+        public void V1WithoutTrustReadsExtensionsAsV2()
+        {
+            var result = OpWeaveSettingsLoader.Parse(@"{
+  ""version"": 1,
+  ""extensions"": {
+    ""discoveryMode"": ""whitelist"",
+    ""integrityLevel"": ""weak"",
+    ""whitelist"": {
+      ""operations"": [ { ""packageId"": ""p"", ""assemblyName"": ""A"",
+        ""operationId"": ""o"", ""version"": 1 } ] } }
+}");
+
             Assert.IsTrue(result.Ok);
+            Assert.That(WithCode(result, ErrorCodes.OW_CFG_006), Is.Empty);
             var settings = result.Value!;
             Assert.That(settings.DiscoveryMode, Is.EqualTo(DiscoveryMode.Whitelist));
-            Assert.That(settings.WhitelistedOperations, Is.Empty);
-            Assert.That(settings.WhitelistedTypeProviders, Is.Empty);
+            Assert.That(settings.IntegrityLevel, Is.EqualTo(IntegrityLevel.Weak));
+            Assert.That(settings.WhitelistedOperations, Is.EqualTo(new[]
+            {
+                new OperationWhitelistEntry("p", "A", "o", 1),
+            }));
             AssertSingle(result, ErrorCodes.OW_CFG_004, Severity.Warning);
+        }
+
+        [Test]
+        public void HybridInvalidTrustReportsOwCfg002WithoutOwCfg006()
+        {
+            // The invalid-value path runs before conflict evaluation: an invalid
+            // trust reports OW-CFG-002 and no OW-CFG-006 follows (SPEC §H4.1).
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"strict\"," +
+                "\"extensions\":{\"discoveryMode\":\"auto\"}}");
+
+            Assert.IsFalse(result.Ok);
+            AssertSingle(result, ErrorCodes.OW_CFG_002, Severity.Error, "$.customOperationTrust");
+            Assert.That(WithCode(result, ErrorCodes.OW_CFG_006), Is.Empty);
+        }
+
+        [Test]
+        public void HybridInvalidExplicitDiscoveryModeReportsOwCfg002WithoutOwCfg006()
+        {
+            // An invalid explicit value is not "differing" in the matrix sense:
+            // it keeps its OW-CFG-002 and conflict evaluation compares nothing.
+            var result = OpWeaveSettingsLoader.Parse(
+                "{\"version\":1,\"customOperationTrust\":\"auto\"," +
+                "\"extensions\":{\"discoveryMode\":\"manual\"}}");
+
+            Assert.IsFalse(result.Ok);
+            AssertSingle(
+                result, ErrorCodes.OW_CFG_002, Severity.Error, "$.extensions.discoveryMode");
+            Assert.That(WithCode(result, ErrorCodes.OW_CFG_006), Is.Empty);
         }
 
         [Test]

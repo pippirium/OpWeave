@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using OpWeave.Core;
+using OpWeave.Core.Compiler;
 using OpWeave.Core.Operations;
 
 namespace OpWeave.Core.Tests
@@ -15,6 +16,18 @@ namespace OpWeave.Core.Tests
     /// </summary>
     internal static class DescriptorTestFixtures
     {
+        // The deterministic SG-11 environment the hand-built Core Plans use.
+        // Recovery tests inject this capture through the same seam production
+        // binds to UnityEnvironmentSnapshot.Capture.
+        private static readonly PlanEnvironment s_currentEnvironment = new PlanEnvironment(
+            "6000.0.0f1", "windows", "windows", "mono", "netstandard2.1",
+            Array.Empty<string>());
+
+        internal static PlanEnvironment CurrentEnvironment => s_currentEnvironment;
+
+        internal static Result<PlanEnvironment> CaptureCurrentEnvironment() =>
+            Result<PlanEnvironment>.Success(s_currentEnvironment);
+
         private sealed class PassthroughCodec : IValueCodec
         {
             public IReadOnlyList<Diagnostic> Validate(JsonValue value, PortConstraints? constraints) =>

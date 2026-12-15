@@ -114,7 +114,8 @@ namespace OpWeave.Core.Tests
                 Resolve,
                 new FakeRequirements(),
                 _ => new UndoScope(),
-                () => false);
+                () => false,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment);
 
             internal Fixture(
                 string root, string session, FakeClock clock, FakeEditorState editor,

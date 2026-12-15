@@ -270,6 +270,15 @@ namespace OpWeave.Operations
             var metaExists = physical is not null && File.Exists(physical + ".meta");
             if (!fileExists && !dirExists && !metaExists && guid.Length == 0)
             {
+                // A snapshot cannot claim a pre-existing artifact that is
+                // now gone: that state proves no verdict (§F5's
+                // inconsistent-evidence rule — the same guard
+                // unity.script.create and the prefab.create_* rows carry).
+                if (pathExisted)
+                {
+                    return Unknown(
+                        "The snapshot recorded an existing artifact at the path, which is now gone.");
+                }
                 // Nothing occupies the target: the step provably did not
                 // apply and re-execution can only create, never duplicate.
                 return new ReconcileResult.NotApplied();

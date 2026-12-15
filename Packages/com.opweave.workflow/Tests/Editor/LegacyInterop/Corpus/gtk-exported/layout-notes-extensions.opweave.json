@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "id": "interop.layout.notes.extensions",
+  "title": "Layout notes extensions",
+  "nodes": [
+    {
+      "id": "start",
+      "operation": "core.start",
+      "version": 1
+    },
+    {
+      "id": "alpha",
+      "operation": "test.interop.alpha",
+      "version": 1,
+      "parameters": {
+        "name": "Alpha"
+      }
+    }
+  ],
+  "controlEdges": [
+    {
+      "from": "start",
+      "to": "alpha"
+    }
+  ],
+  "layout": {
+    "nodes": {
+      "start": {
+        "x": -405e-1,
+        "y": 2e1
+      },
+      "alpha": {
+        "x": 26e1,
+        "y": -8e1
+      }
+    },
+    "notes": [
+      {
+        "id": "note1",
+        "x": 4e1,
+        "y": 12e1,
+        "text": "preserve this note"
+      }
+    ]
+  },
+  "x-owner": {"reviewed":true,"round":1},
+  "x-empty-object": {},
+  "x-null": null
+}

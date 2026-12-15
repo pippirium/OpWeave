@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
 using UnityEditor.Callbacks;
@@ -102,7 +103,7 @@ namespace OpWeave.GraphToolkit
         // modal dialog. A null provider in batch mode resolves to Cancel
         // through the dialog's batch rule, so an unattended open never
         // blocks and never overwrites (SPEC §0.6 SG-17).
-        private static Func<GraphJsonSyncCheck, GraphJsonSyncChoice>? s_openChoiceProvider;
+        private static Func<DocumentSyncCheck, DocumentSyncChoice>? s_openChoiceProvider;
 
         /// <summary>
         /// The SPEC §H7.3 choice provider the deferred open check asks, or
@@ -110,11 +111,11 @@ namespace OpWeave.GraphToolkit
         /// <see cref="GraphJsonSyncDialog.ShowConflictPrompt"/>. Tests
         /// install a scripted answer and restore null afterwards. A null
         /// provider in batch mode resolves to
-        /// <see cref="GraphJsonSyncChoice.Cancel"/> through the dialog's
+        /// <see cref="DocumentSyncChoice.Cancel"/> through the dialog's
         /// batch rule: an unattended open never blocks and never overwrites
         /// the JSON (SPEC §0.6 SG-17).
         /// </summary>
-        internal static Func<GraphJsonSyncCheck, GraphJsonSyncChoice>? OpenChoiceProvider
+        internal static Func<DocumentSyncCheck, DocumentSyncChoice>? OpenChoiceProvider
         {
             get => s_openChoiceProvider;
             set => s_openChoiceProvider = value;
@@ -123,16 +124,16 @@ namespace OpWeave.GraphToolkit
         /// <summary>
         /// Compares the on-disk JSON at the graph's recorded path with the
         /// stored sync state (SPEC §H7.3): parses the current file and
-        /// maps the outcome to <see cref="GraphJsonSyncState"/>.
+        /// maps the outcome to <see cref="DocumentSyncState"/>.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="graph"/> is null.</exception>
-        internal static GraphJsonSyncCheck CheckOnOpen(OpWeaveGraph graph)
+        internal static DocumentSyncCheck CheckOnOpen(OpWeaveGraph graph)
         {
             if (graph is null)
             {
                 throw new ArgumentNullException(nameof(graph));
             }
-            return SyncStateOfOpen(graph);
+            return DocumentSyncWorkflow.CheckOnOpen(LaneFor(graph));
         }
 
         /// <summary>
@@ -148,7 +149,7 @@ namespace OpWeave.GraphToolkit
         /// <exception cref="ArgumentNullException">Either argument is null.</exception>
         internal static GraphJsonSyncResult ResolveOnOpen(
             OpWeaveGraph graph,
-            Func<GraphJsonSyncCheck, GraphJsonSyncChoice> prompt)
+            Func<DocumentSyncCheck, DocumentSyncChoice> prompt)
         {
             // A direct call is an explicit request: it asks again even for
             // a revision a previous open already decided. Only the
@@ -159,8 +160,8 @@ namespace OpWeave.GraphToolkit
 
         private static GraphJsonSyncResult ResolveOnOpen(
             OpWeaveGraph graph,
-            Func<GraphJsonSyncCheck, GraphJsonSyncChoice> prompt,
-            Dictionary<string, GraphJsonSyncChoice>? rememberedPrompts)
+            Func<DocumentSyncCheck, DocumentSyncChoice> prompt,
+            Dictionary<string, DocumentSyncChoice>? rememberedPrompts)
         {
             if (graph is null)
             {
@@ -170,53 +171,11 @@ namespace OpWeave.GraphToolkit
             {
                 throw new ArgumentNullException(nameof(prompt));
             }
-            var coordinator = Coordinator();
-            var guid = AssetGuidOf(graph);
-            // The sibling path is the record's second validation path
-            // (SPEC §H7 item 3): an interrupted first link names it, and a
-            // graph that never recorded jsonPath recovers it only through
-            // the sibling rule — passing null would misreport that record
-            // as invalid and never reconcile it.
-            GraphJsonSyncResult? recovered = null;
-            var handled = false;
-            RecoverPendingIntent(
-                coordinator, graph, guid, graph.jsonPath, SiblingPathOf(graph),
-                prompt, ref recovered, ref handled);
-            if (recovered is not null)
-            {
-                return recovered;
-            }
-            if (!handled)
-            {
-                var held = GuardHeldIntent(
-                    coordinator, guid, graph.jsonPath, SiblingPathOf(graph));
-                if (held is not null)
-                {
-                    return held;
-                }
-            }
-
-            var check = CheckOnOpen(graph);
-            if (check.State == GraphJsonSyncState.Unlinked ||
-                check.State == GraphJsonSyncState.InSync)
-            {
-                return new GraphJsonSyncResult(
-                    check, GraphJsonSyncOutcome.NoAction, false,
-                    GraphJsonSyncChoice.Cancel, null);
-            }
-            var owned = coordinator.ResolveOwnedPath(graph.jsonPath);
-            if (owned.Status != PathResolveStatus.Resolved)
-            {
-                return new GraphJsonSyncResult(
-                    new GraphJsonSyncCheck(
-                        GraphJsonSyncState.IoError, null, null, owned.ErrorMessage),
-                    GraphJsonSyncOutcome.Refused, false,
-                    GraphJsonSyncChoice.Cancel, null);
-            }
-            return RunChoiceLoop(
-                coordinator, graph, guid, prompt, check, ChoiceContext.Open,
-                owned.ResolvedPath!, graph.jsonPath, ReadBaseline(graph),
-                rememberedPrompts: rememberedPrompts);
+            // The reconciliation, the check and the revision-bound choice
+            // loop all live in the lane-neutral workflow (T-W5.3-26); the
+            // lane carries this graph's surface and session state.
+            return Adapt(DocumentSyncWorkflow.ResolveOnOpen(
+                LaneFor(graph), prompt, rememberedPrompts));
         }
 
         /// <summary>
@@ -359,7 +318,7 @@ namespace OpWeave.GraphToolkit
             // a fresh pass that asks again, so a remembered Cancel never
             // suppresses a new reopen's choice.
             var rememberedPrompts =
-                new Dictionary<string, GraphJsonSyncChoice>(StringComparer.Ordinal);
+                new Dictionary<string, DocumentSyncChoice>(StringComparer.Ordinal);
             while (s_pendingOpenChecks.Count != 0)
             {
                 // The same mid-transition guard ScheduleOpenCheck applies

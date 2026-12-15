@@ -17,9 +17,13 @@ namespace OpWeave.Core.Migration
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Kept internal for this ticket: the only public contract SPEC §A7 defines is
-    /// the <see cref="IWorkflowMigration"/> / <see cref="IOperationMigration"/>
-    /// interface pair, and the registered-version lookup it needs —
+    /// The engine itself stays internal: the public contracts SPEC §A7 defines
+    /// are the <see cref="IWorkflowMigration"/> / <see cref="IOperationMigration"/>
+    /// interface pair plus the
+    /// <see cref="IOperationMigrationPortRenames"/> /
+    /// <see cref="OperationPortRename"/> / <see cref="OperationPortKind"/>
+    /// port-rename declaration (SPEC §A7 item 2, 2026-11-27 OD-05), and the
+    /// registered-version lookup they need —
     /// <see cref="IOperationMigrationCatalog"/> — must not leak Registry internals
     /// into the public extension surface (SPEC §C0.1). T-W3.2-03 decides how
     /// <c>migrate_workflow</c> reaches the engine.
@@ -271,7 +275,23 @@ namespace OpWeave.Core.Migration
                     // Missing/wrongly typed members belong to structural validation.
                     continue;
                 }
-                var entries = catalog.RegisteredVersions(operationId);
+                IReadOnlyList<RegisteredOperationVersion>? entries;
+                try
+                {
+                    entries = catalog.RegisteredVersions(operationId);
+                }
+                catch (Exception)
+                {
+                    // The catalog projection reads the public
+                    // IOperationMigrationPortRenames declaration — external code.
+                    // The exception text is never propagated — it may carry secrets.
+                    diagnostics.Add(ErrorCodes.Create(
+                        ErrorCodes.OW_WF_007,
+                        "Reading the Operation's migration metadata threw an exception.",
+                        nodeId: nodeId,
+                        jsonPath: path));
+                    continue;
+                }
                 if (entries is null || entries.Count == 0)
                 {
                     // An Operation with no registered versions is unknown, not an
@@ -354,11 +374,15 @@ namespace OpWeave.Core.Migration
                     }
 
                     // Node-only migrations cannot rewrite the workflow's edges.
-                    // The internal Registry descriptor supplies explicit port
-                    // renames when required, without widening the public API.
+                    // The Operation's public IOperationMigrationPortRenames
+                    // declaration supplies explicit port renames (SPEC §A7
+                    // item 2, OD-05); a From naming a port the migration-source
+                    // version never declared is a contradictory declaration.
                     if (step.PortRenames is { Count: > 0 } &&
                         (nodeId is null ||
-                         !TryRewritePortReferences(work, nodeId, step.PortRenames)))
+                         !TryRewritePortReferences(
+                             work, nodeId, step.PortRenames,
+                             SourcePorts(entries, current))))
                     {
                         diagnostics.Add(ErrorCodes.Create(
                             ErrorCodes.OW_WF_007,
@@ -412,18 +436,43 @@ namespace OpWeave.Core.Migration
             return next;
         }
 
+        // The registered-version entry for the version a node is migrating
+        // from — the "migration-source version" of SPEC §A7 — or null when the
+        // catalog holds no such entry.
+        private static OperationVersionPorts? SourcePorts(
+            IReadOnlyList<RegisteredOperationVersion> entries, int sourceVersion)
+        {
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (entries[i] is { } entry && entry.Version == sourceVersion)
+                {
+                    return entry.Ports;
+                }
+            }
+            return null;
+        }
+
         /// <summary>
         /// An Operation migration only receives its JObject node (SPEC §A7).
-        /// The internal registered-version metadata is the authoritative list
-        /// of external port renames for that step. Port references in different
-        /// arrays are rewritten by original node ID, kind and old port name.
-        /// Maps are applied simultaneously per referenced field to avoid
-        /// accidental A->B->C cascading within a single migration step.
+        /// The Operation's public <see cref="IOperationMigrationPortRenames"/>
+        /// declaration is the authoritative list of external port renames for
+        /// that step. Port references in different arrays are rewritten by
+        /// original node ID, kind and old port name. Maps are applied
+        /// simultaneously per referenced field to avoid accidental A->B->C
+        /// cascading within a single migration step.
         /// </summary>
+        /// <param name="sourcePorts">
+        /// The declared port names of the version the node is migrating from,
+        /// when the catalog supplies them; a rename whose From names no port
+        /// of the matching kind on that version is a contradictory declaration
+        /// and fails the step. Null means the producer supplies no inventory
+        /// and the existence check cannot run.
+        /// </param>
         private static bool TryRewritePortReferences(
             JObject document,
             string nodeId,
-            IReadOnlyList<OperationPortRename> renames)
+            IReadOnlyList<OperationPortRename> renames,
+            OperationVersionPorts? sourcePorts)
         {
             var input = new Dictionary<string, string>(StringComparer.Ordinal);
             var output = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -433,6 +482,13 @@ namespace OpWeave.Core.Migration
             {
                 if (rename is null ||
                     !IsPortName(rename.From) || !IsPortName(rename.To))
+                {
+                    return false;
+                }
+                // A From that names a port the migration-source version never
+                // declared is a contradictory declaration (SPEC §A7 item 2).
+                if (sourcePorts is not null &&
+                    !sourcePorts.Contains(rename.Kind, rename.From))
                 {
                     return false;
                 }

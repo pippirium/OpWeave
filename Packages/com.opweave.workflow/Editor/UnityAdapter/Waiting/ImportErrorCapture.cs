@@ -157,9 +157,16 @@ namespace OpWeave.UnityAdapter
         /// <summary>
         /// The step-end boundary of the §G4 error attribution: the waiting
         /// step calls this once its wait concludes, so the capture slot it
-        /// leaves behind is empty for whatever runs next.
+        /// leaves behind is empty for whatever runs next — and the §G4
+        /// busy-attribution windows the step opened close with it
+        /// (<see cref="BusyAttribution"/>), the same completion path on the
+        /// Done, Failed and Cancelled branches.
         /// </summary>
-        internal static void EndStep() => Drop();
+        internal static void EndStep()
+        {
+            Drop();
+            BusyAttribution.EndForBoundStep();
+        }
 
         /// <summary>
         /// Re-opens the §G4 wait window for a wait continued from its

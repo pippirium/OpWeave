@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
+using OpWeave.DocumentServices;
 
 namespace OpWeave.GraphToolkit
 {
@@ -77,8 +78,8 @@ namespace OpWeave.GraphToolkit
             {
                 return null;
             }
-            var disk = GraphJsonFile.Read(owned.ResolvedPath!);
-            var diskDoc = DiskDocument(disk);
+            var disk = WorkflowDocumentFile.Read(owned.ResolvedPath!);
+            var diskDoc = disk.ParsedDocument;
             if (diskDoc is null || disk.BytesHash is null)
             {
                 return null;
@@ -94,9 +95,9 @@ namespace OpWeave.GraphToolkit
         // warning per (GUID, export hash) naming the explicit save,
         // never a write.
         static partial void AfterOpenCheck(
-            string guid, OpWeaveGraph graph, GraphJsonSyncCheck check)
+            string guid, OpWeaveGraph graph, DocumentSyncCheck check)
         {
-            if (check.State != GraphJsonSyncState.InSync ||
+            if (check.State != DocumentSyncState.InSync ||
                 check.Document is null || check.PresentedRevision is null)
             {
                 return;

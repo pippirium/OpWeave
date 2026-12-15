@@ -1,0 +1,16 @@
+{
+    "name": "OpWeave.InteropCorpusFixture",
+    "rootNamespace": "OpWeave.InteropCorpusFixture",
+    "references": [
+        "OpWeave.Core"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

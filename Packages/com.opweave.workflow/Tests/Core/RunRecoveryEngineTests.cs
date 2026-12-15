@@ -165,7 +165,8 @@ namespace OpWeave.Core.Tests
                 Resolve,
                 new FakeRequirements(),
                 _ => new UndoScope(),
-                () => false);
+                () => false,
+                captureEnvironment: DescriptorTestFixtures.CaptureCurrentEnvironment);
 
             internal RunRecoveryEngine Engine => _engine ??= new RunRecoveryEngine(
                 Coordinator,

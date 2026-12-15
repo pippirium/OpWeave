@@ -1,0 +1,3538 @@
+{
+  "formatVersion": 1,
+  "id": "T-W4.6-14",
+  "title": "Fault-injection coverage manifest — Operation x fault-point x restart-mode (SPEC §T.2 AT-F07, §F5)",
+  "faultPoints": {
+    "preflight": "interruption between Run accept and the step's Preflight; durable journal ends at run_accepted — the Run was accepted and never started, so recovery re-attaches it at its Queued position",
+    "journal-append": "torn record at the journal tail; the §F3 reader drops it (OW-STORE-002) before recovery",
+    "pre-mutation": "durable tail is a bare step_started and the world holds the provable pre-state",
+    "post-mutation": "the mutation may have escaped while the first outcome/wait publication is absent or uncertain; exact rows must state whether the durable tail is bare step_started or step_waiting",
+    "outcome-publish": "the step outcome computation/publication is interrupted; exact rows must use the actual durable tail — for a waitable this is normally the prior step_waiting, not bare step_started",
+    "cache-write": "state.json is torn or absent while the journal is intact; the projection rebuilds from the journal",
+    "domain-reload": "a Unity domain reload kills in-memory state; the session identity survives — same-session restart",
+    "process-kill": "the Editor process dies; a successor process with a new session drives recovery"
+  },
+  "restartModes": {
+    "same-session": "recovery by a rebuilt in-memory host carrying the same Editor session id — the domain-reload boundary",
+    "new-session": "recovery by a fresh host with a new session id in the same process — journal session staleness applies",
+    "process": "recovery by a real successor Editor process — all session-bound state is gone"
+  },
+  "verdicts": {
+    "reexecute": "the step runs (again) exactly once to a durable outcome; no duplicate artifact",
+    "adopted": "the recorded evidence proves Completed; step_succeeded reconciled:true, the Run continues",
+    "needs-review": "the outcome cannot be proven; step_needs_review, nothing resumes or re-executes",
+    "resume": "the journaled state stands; the Run continues without re-executing the step (wait-resume or parked continuation)",
+    "refused": "the re-executed step is refused before it can re-apply — a §G2 ref cross-check rejects the baked input (OW-UNITY-002); a deterministic durable outcome with no duplicate artifact, the Run ends failed",
+    "undecided": "not a recovery verdict: a deferred placeholder for a boundary-split or evidence-unresolved cell; exact row decisions must replace it before execution"
+  },
+  "harnesses": {
+    "FaultInjectionMatrixTests": "Tests/Editor/FaultInjectionMatrix - the Idempotent set's in-domain cut-tail boundary rows (pre-mutation, post-mutation, outcome-publish) and asset.import's waiting-tail rows",
+    "GenericFaultPointTests": "Tests/Editor/FaultInjectionMatrix - the Idempotent set's in-domain generic rows: preflight, journal-append (torn-tail OW-STORE-002) and cache-write",
+    "FaultInjectionCoreMatrixTests": "Tests/Core/FaultInjectionMatrix - FileRunStore journal/cache rows (dotnet + EditMode)",
+    "FaultInjectionRestartTests": "logical name for AtF07RestartMatrixTests.FaultMatrix_RealProcessRestart - real process-kill rows via the arrange-fault/verify-fault child scenarios",
+    "AtF07ReconcilableMatrixTests": "existing SPEC §F5 cases 1-5 in-domain matrix plus its generic preflight/journal-append/cache-write/domain-reload rows",
+    "AtF07RestartMatrixTests": "existing SPEC §F5 case 6 real-Editor restart matrix",
+    "GitPackageInterruptionReloadTests": "existing real domain-reload UPM interruption suite - package.add's Git leg"
+  },
+  "operations": [
+    {
+      "id": "unity.scene.create",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.scene.open",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.scene.save",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.scene.close",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.gameobject.create",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.gameobject.delete",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.gameobject.set_parent",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "new-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "new-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "refused",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation cell already proves — the same §G2 path cross-check refuses the re-executed step; no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.transform.set",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.component.add",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.component.remove",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.property.set",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "new-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "new-session": {
+            "v": "refused",
+            "h": "FaultInjectionMatrixTests",
+            "r": "the op's own mutation moves the target off the baked ref's recorded hierarchy path (reparent/rename) — the §G2 cross-check refuses the re-executed step OW-UNITY-002; the Run ends failed deterministically"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "refused",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation cell already proves — the same §G2 path cross-check refuses the re-executed step; no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.create_from_gameobject",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.instantiate",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.unpack",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "needs-review",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.create_variant",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.open_contents",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session applied-world cut row covers this key (the domain-reload row excludes it) - the new-session case-2 cell proves the verdict"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session applied-world cut row covers this key (the domain-reload row excludes it) - the new-session case-2 cell proves the verdict"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a real reload kills the editing session; the dead-session outcome is proven by the process-kill row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.save_contents",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "needs-review",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "needs-review",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.apply_overrides",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.prefab.revert_overrides",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "s": "unsupported",
+            "r": "the successor Editor cannot re-execute step 0: the parked plan binds a scene-object ref whose globalId/handle keys are session-bound and fail the §G2 cross-check (OW-UNITY-002) - only the parked-tail cells run for this key"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.create_folder",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.create_material",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.create_scriptable_object",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.move",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.copy",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.delete",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.save_all",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "a mid-Execute reload leaves the identical bare step_started{0} tail the post-mutation and process-kill cells already prove - one injection, no dedicated row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.asset.import",
+      "idempotency": "idempotent",
+      "executionMode": "waitable",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the same injection as this row's process-kill cell - one durable tail shape (a bare step_started{0}); the tested cell proves the verdict, this is not a distinct fault point"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "resume",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "resume",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "FaultInjectionMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "GenericFaultPointTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "resume",
+            "h": "FaultInjectionMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.script.compile",
+      "idempotency": "idempotent",
+      "executionMode": "waitable",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-001-*; accepted-never-started compile runs once after the start gate"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-001-*; accepted-never-started compile runs once after the start gate"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-001-*; accepted-never-started compile runs once after the start gate"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-JA-001 reexecute for initial-wait loss, C-JA-002 resume when an earlier step_waiting survives; exact rows required"
+          },
+          "new-session": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-JA-001 reexecute for initial-wait loss, C-JA-002 resume when an earlier step_waiting survives; exact rows required"
+          },
+          "process": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-JA-001 reexecute for initial-wait loss, C-JA-002 resume when an earlier step_waiting survives; exact rows required"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-002-*; bare step_started before the compile request reexecutes as attempt+1"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-002-*; bare step_started before the compile request reexecutes as attempt+1"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-PRE-002-*; bare step_started before the compile request reexecutes as attempt+1"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-POST-001 reexecute before first durable wait, C-POST-002 resume after durable step_waiting; exact rows required"
+          },
+          "new-session": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-POST-001 reexecute before first durable wait, C-POST-002 resume after durable step_waiting; exact rows required"
+          },
+          "process": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: boundary-split — C-POST-001 reexecute before first durable wait, C-POST-002 resume after durable step_waiting; exact rows required"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: proper terminal outcome-publish leaves step_waiting durable (C-OUT-001-*), so recovery polls the same attempt; real-process terminal completion evidence remains owner/spec-gap gated"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: proper terminal outcome-publish leaves step_waiting durable (C-OUT-001-*), so recovery polls the same attempt; real-process terminal completion evidence remains owner/spec-gap gated"
+          },
+          "process": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: proper terminal outcome-publish leaves step_waiting durable (C-OUT-001-*), so recovery polls the same attempt; real-process terminal completion evidence remains owner/spec-gap gated"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-CACHE-001-*; state.json is regenerable and the journal remains authoritative"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-CACHE-001-*; state.json is regenerable and the journal remains authoritative"
+          },
+          "process": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-CACHE-001-*; state.json is regenerable and the journal remains authoritative"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "resume",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: exact row C-DR-001-SS; same-session domain reload resumes the durable compile wait without proving the real-process contract"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "undecided",
+            "s": "deferred",
+            "r": "T-W4.6-15 deferred: timing-split exact rows C-PK-001..005 — bare step_started reexecutes, durable step_waiting resumes, and cross-process completion evidence is owner/spec-gap gated"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.script.create_from_template",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.script.create",
+      "idempotency": "reconcilable",
+      "executionMode": "immediate",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "the unapplied-world pre-state cannot be reconstructed across the process boundary without op-specific unapply; in-domain rows prove this verdict; the process boundary adds only the §E2 lock hand-off the §F5 case-6 cells already exercise"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "adopted",
+            "h": "AtF07ReconcilableMatrixTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "AtF07RestartMatrixTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.package.add",
+      "idempotency": "reconcilable",
+      "executionMode": "waitable",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "resume",
+            "h": "GitPackageInterruptionReloadTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "resume",
+            "h": "GitPackageInterruptionReloadTests"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    },
+    {
+      "id": "unity.package.remove",
+      "idempotency": "reconcilable",
+      "executionMode": "waitable",
+      "mutation": true,
+      "cells": {
+        "preflight": {
+          "same-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "journal-append": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "pre-mutation": {
+          "same-session": {
+            "v": "reexecute",
+            "s": "inferred",
+            "r": "no same-session pre-state row exists - the new-session cell's case-1 judgement is this verdict; a same-session host preserves strictly more session-bound evidence"
+          },
+          "new-session": {
+            "v": "reexecute",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "reexecute",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "post-mutation": {
+          "same-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the real reload suite is package.add's Git leg only - package.remove's mid-request boundary shares the same mechanism; the verdict mirrors the add row"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "outcome-publish": {
+          "same-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "new-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the parked mid-request tail's resume across a new session - the same-session reload leg proves the continuation, the new-session boundary adds only the §E2 lock hand-off"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "cache-write": {
+          "same-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "new-session": {
+            "v": "resume",
+            "h": "AtF07ReconcilableMatrixTests"
+          },
+          "process": {
+            "v": "resume",
+            "h": "FaultInjectionRestartTests"
+          }
+        },
+        "domain-reload": {
+          "same-session": {
+            "v": "resume",
+            "s": "inferred",
+            "r": "the real reload suite is package.add's Git leg only - package.remove's mid-request boundary shares the same mechanism; the verdict mirrors the add row"
+          }
+        },
+        "process-kill": {
+          "process": {
+            "v": "adopted",
+            "h": "FaultInjectionRestartTests"
+          }
+        }
+      }
+    }
+  ],
+  "excluded": [
+    {
+      "id": "core.start",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": false,
+      "reason": "plan sentinel — performs no mutation; nothing to interrupt or duplicate"
+    },
+    {
+      "id": "unity.gameobject.find",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": false,
+      "reason": "read-only — leaves nothing to interrupt, duplicate or falsely complete"
+    },
+    {
+      "id": "unity.asset.find",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": false,
+      "reason": "read-only — leaves nothing to interrupt, duplicate or falsely complete"
+    },
+    {
+      "id": "unity.property.get",
+      "idempotency": "idempotent",
+      "executionMode": "immediate",
+      "mutation": false,
+      "reason": "read-only — leaves nothing to interrupt, duplicate or falsely complete"
+    }
+  ]
+}

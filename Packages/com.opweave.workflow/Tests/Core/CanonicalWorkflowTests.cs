@@ -438,6 +438,119 @@ namespace OpWeave.Core.Tests
             Assert.AreNotEqual(baseline.Canonical.CanonicalText, without.Canonical.CanonicalText);
         }
 
+        // ── SPEC §A4 presence normalization (OD-08) ───────────────────────────
+
+        private static WorkflowDocument MustReadDoc(string json)
+        {
+            var result = WorkflowSerializer.Read(json);
+            Assert.IsTrue(result.Ok, "Read failed: " + string.Join(
+                "; ", System.Linq.Enumerable.Select(
+                    result.Diagnostics, d => d.Code + " " + d.JsonPath)));
+            return result.Value!;
+        }
+
+        // SPEC §A4 (OD-08): documents differing only in P2 presence states of
+        // execution-equivalent members have equal canonical forms and
+        // WorkflowHash values — presence is persistence fidelity, not
+        // execution identity. The variants exercise every P2 row: absent,
+        // explicit null, explicit empty and present.
+        [Test]
+        public void PresenceOnlyDifferencesKeepCanonicalFormAndHash()
+        {
+            var variants = new[]
+            {
+                // Every P2 member absent.
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+                // Every P2 member an explicit null.
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"title\":null,\"description\":null,\"tags\":null," +
+                "\"inputs\":null,\"outputs\":null," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1," +
+                "\"parameters\":null,\"label\":null,\"policy\":null}]," +
+                "\"controlEdges\":[],\"dataEdges\":null,\"inputBindings\":null," +
+                "\"layout\":null}",
+                // Explicit empty collections and objects.
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"tags\":[],\"inputs\":[],\"outputs\":[]," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1," +
+                "\"parameters\":{},\"policy\":{}}]," +
+                "\"controlEdges\":[],\"dataEdges\":[],\"inputBindings\":[]," +
+                "\"layout\":{\"nodes\":{},\"notes\":[]}}",
+                // Policy scalars explicitly null: still all-defaults.
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1," +
+                "\"policy\":{\"timeoutSeconds\":null,\"maxAttempts\":null}}]," +
+                "\"controlEdges\":[]}",
+                // The canonical-dropped members in a present state change
+                // nothing either (title/description/tags are §A4-excluded).
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.presence\"," +
+                "\"title\":\"t\",\"description\":\"d\",\"tags\":[\"a\"]," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1}]," +
+                "\"controlEdges\":[]}",
+            };
+
+            var baseline = MustReadDoc(variants[0]);
+            foreach (var json in variants)
+            {
+                var document = MustReadDoc(json);
+                Assert.AreEqual(
+                    baseline.Canonical.CanonicalText, document.Canonical.CanonicalText, json);
+                Assert.AreEqual(
+                    baseline.Canonical.WorkflowHash, document.Canonical.WorkflowHash, json);
+                Assert.AreEqual(baseline, document, json);
+            }
+        }
+
+        // SPEC §A4 (OD-08): an empty "policy": {} and an absent "policy" are
+        // the same all-defaults canonical state — the object is never emitted —
+        // resolving the previously undocumented inconsistency where only the
+        // empty object produced distinct canonical bytes.
+        [Test]
+        public void EmptyPolicyObjectNormalizesToAbsentPolicy()
+        {
+            const string nodes =
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1";
+            var withoutPolicy = MustReadDoc(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.policy\"," +
+                nodes + "}],\"controlEdges\":[]}");
+            var emptyPolicy = MustReadDoc(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.policy\"," +
+                nodes + ",\"policy\":{}}],\"controlEdges\":[]}");
+            var nullScalars = MustReadDoc(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.policy\"," +
+                nodes +
+                ",\"policy\":{\"timeoutSeconds\":null,\"maxAttempts\":null}}],\"controlEdges\":[]}");
+
+            Assert.AreEqual(
+                withoutPolicy.Canonical.CanonicalText, emptyPolicy.Canonical.CanonicalText);
+            Assert.AreEqual(
+                withoutPolicy.Canonical.CanonicalText, nullScalars.Canonical.CanonicalText);
+            Assert.AreEqual(
+                withoutPolicy.Canonical.WorkflowHash, emptyPolicy.Canonical.WorkflowHash);
+            StringAssert.DoesNotContain("\"policy\"", emptyPolicy.Canonical.CanonicalText);
+            Assert.AreEqual(withoutPolicy, emptyPolicy);
+            Assert.AreEqual(withoutPolicy, nullScalars);
+        }
+
+        // A policy that sets one scalar still emits only that scalar: explicit
+        // null members inside a present policy normalize to absent (the same
+        // rule the canonical form applies to every execution-equivalent null).
+        [Test]
+        public void PolicyNullScalarOmitsMemberFromCanonicalForm()
+        {
+            var document = MustReadDoc(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"example.policy\"," +
+                "\"nodes\":[{\"id\":\"n\",\"operation\":\"core.start\",\"version\":1," +
+                "\"policy\":{\"timeoutSeconds\":60,\"maxAttempts\":null}}]," +
+                "\"controlEdges\":[]}");
+
+            StringAssert.Contains("\"policy\":{\"timeoutSeconds\":60}",
+                document.Canonical.CanonicalText);
+            StringAssert.DoesNotContain("\"maxAttempts\"", document.Canonical.CanonicalText);
+        }
+
         // ── SPEC §A1 test 1: canonical equality on WorkflowDocument ─────────────
 
         [Test]

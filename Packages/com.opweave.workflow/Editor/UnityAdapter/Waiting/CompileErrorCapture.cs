@@ -159,9 +159,15 @@ namespace OpWeave.UnityAdapter
         /// <summary>
         /// The step-end boundary: the waiting step calls this once its
         /// wait concludes, so the capture slot it leaves behind is empty
-        /// for whatever runs next.
+        /// for whatever runs next — and the §G4 attribution windows the
+        /// step opened close with it (<see cref="BusyAttribution"/>), the
+        /// same completion path for a standard and a custom Operation.
         /// </summary>
-        internal static void EndStep() => Drop();
+        internal static void EndStep()
+        {
+            Drop();
+            BusyAttribution.EndForBoundStep();
+        }
 
         /// <summary>
         /// Re-opens the §G4 compile-wait window for a wait continued from

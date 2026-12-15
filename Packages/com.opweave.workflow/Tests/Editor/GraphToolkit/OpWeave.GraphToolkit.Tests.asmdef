@@ -3,6 +3,7 @@
     "rootNamespace": "OpWeave.UnityAdapter.Tests",
     "references": [
         "OpWeave.Core",
+        "OpWeave.DocumentServices",
         "OpWeave.GraphToolkit",
         "OpWeave.Operations",
         "OpWeave.UnityAdapter",

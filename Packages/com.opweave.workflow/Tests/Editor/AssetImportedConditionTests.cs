@@ -8,7 +8,9 @@
 // constructor, so the streak, the isUpdating gate and the import-error
 // attachment are proven deterministically; the resume-token-only restore —
 // the §G4 contract — is proven by handing a Pending token to a fresh
-// condition instance.
+// condition instance. The T-W2.7-08 cases pin the SPEC §F6 strict path
+// attribution: sibling-prefix mentions are never attached, genuine
+// delimited mentions still are, and the token fold stays bounded.
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
@@ -191,6 +193,221 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(verdict.Kind, Is.EqualTo(WaitStatusKind.Failed));
             Assert.That(verdict.Error!.Hint, Does.Contain("bad bytes"));
             Assert.That(verdict.Error.Hint, Does.Not.Contain("unrelated"));
+        }
+
+        // ── T-W2.7-08: strict path attribution (SPEC §F6) ────────────────
+
+        // SPEC §F6 (2026-11-27 owner decision OD-09): path attribution is a
+        // normalized exact match or strict containment under the platform
+        // case rules — raw substring matching is forbidden because a
+        // sibling asset whose name merely extends the waited path is a
+        // different asset: a.txt.bak, a.txt2 and a.txt/… name none of the
+        // a.txt wait's errors.
+        [Test]
+        public void Check_SiblingPrefixCollision_IsNotAttached()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for '" + PathA + ".bak' - sibling extension",
+                "Asset import failed for '" + PathA + "2' - sibling name",
+                "Asset import failed for '" + PathA + "/inner.txt' - child path",
+            };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Is.Empty,
+                "a waited path that is only a prefix of a longer sibling path " +
+                "is not this wait's evidence");
+        }
+
+        // The same prohibition at the segment level: a waited path extended
+        // by a name or separator character — report-final.txt, data_v2.txt,
+        // data/… — is a sibling-prefix mention, not an exact one.
+        [Test]
+        public void Check_SegmentExtendingMentions_AreNotAttached()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for 'Assets/Probe/report-final.txt'",
+                "Asset import failed for 'Assets/Probe/report_v2.txt'",
+                "Asset import failed for 'Assets/Probe/report/deep.txt'",
+            };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token("Assets/Probe/report"));
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Is.Empty);
+        }
+
+        // The boundary holds on the left too: a path glued to a longer
+        // token — xAssets/Probe/a.txt — is not a mention of the waited path.
+        [Test]
+        public void Check_PathInsideLongerToken_IsNotAttached()
+        {
+            var reported = new[] { "junkxAssets/Probe/a.txt - embedded mention" };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Is.Empty);
+        }
+
+        // The Windows platform case rule is kept: a differently cased
+        // mention of the exact normalized path still attaches — only the
+        // path-prefix false positive is removed.
+        [Test]
+        public void Check_CaseVariantExactPath_StillAttached()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for 'ASSETS/PROBE/A.TXT' - cased mention",
+            };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Has.Count.EqualTo(1));
+            Assert.That((string?)folded[0], Is.EqualTo(reported[0]));
+        }
+
+        // Case-folding applies to the whole mention, so a differently cased
+        // sibling prefix is rejected exactly like the exact-case one.
+        [Test]
+        public void Check_CaseVariantSiblingPrefix_IsNotAttached()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for 'ASSETS/PROBE/A.TXT.BAK' - cased sibling",
+            };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Is.Empty);
+        }
+
+        // Positive attachment across the delimiters a Console line uses:
+        // quotes, whitespace, colon, comma, brackets and the message end
+        // all bound a genuine mention of the waited path.
+        [Test]
+        public void Check_DelimitedMentions_AreAttached()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for '" + PathA + "' - quoted",
+                "reason: " + PathA + " colon",
+                PathA + " bare-start",
+                "list " + PathA + ", " + PathB + " comma",
+                "wrap (" + PathA + ") parens",
+                "end " + PathA,
+            };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Has.Count.EqualTo(reported.Length));
+        }
+
+        // Two waits sharing one capture — the overlapping-imports case:
+        // each drains only the errors that strictly name its own path, so
+        // a sibling wait's error never lands on the wrong token.
+        [Test]
+        public void Check_OverlappingWaits_AttachOnlyTheirOwnErrors()
+        {
+            var sibling = PathA + ".bak";
+            var reported = new[]
+            {
+                "Asset import failed for '" + PathA + "' - first",
+                "Asset import failed for '" + sibling + "' - sibling",
+            };
+            var waitA = Condition(load: _ => null, errors: () => reported);
+            var waitSibling = Condition(load: _ => null, errors: () => reported);
+
+            var statusA = waitA.Check(Token());
+            var statusSibling = waitSibling.Check(Token(sibling));
+
+            var foldedA = (JArray)statusA.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(foldedA, Has.Count.EqualTo(1));
+            Assert.That((string?)foldedA[0], Is.EqualTo(reported[0]));
+            var foldedSibling = (JArray)statusSibling.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(foldedSibling, Has.Count.EqualTo(1));
+            Assert.That((string?)foldedSibling[0], Is.EqualTo(reported[1]));
+        }
+
+        // The token bound: more than MaxCollectedErrors distinct errors
+        // keep only the first eight — deterministic, never unbounded.
+        [Test]
+        public void Check_MoreDistinctErrorsThanBound_FoldsOnlyTheBound()
+        {
+            var reported = new List<string>();
+            for (var i = 0; i < AssetImportedCondition.MaxCollectedErrors + 2; i++)
+            {
+                reported.Add("import error " + i + " at '" + PathA + "'");
+            }
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Has.Count.EqualTo(AssetImportedCondition.MaxCollectedErrors));
+            Assert.That((string?)folded[0], Is.EqualTo(reported[0]));
+            Assert.That(
+                (string?)folded[AssetImportedCondition.MaxCollectedErrors - 1],
+                Is.EqualTo(reported[AssetImportedCondition.MaxCollectedErrors - 1]),
+                "the fold keeps the earliest errors, in capture order");
+        }
+
+        // Duplicate lines in the capture fold once — the dedupe applies to
+        // repeated reportings of the same error, not only to re-checks.
+        [Test]
+        public void Check_DuplicateReportedErrors_FoldOnce()
+        {
+            var line = "import error at '" + PathA + "'";
+            var reported = new[] { line, line, "other error at '" + PathA + "'" };
+            var condition = Condition(load: _ => null, errors: () => reported);
+
+            var status = condition.Check(Token());
+
+            var folded = (JArray)status.ResumeToken!.ToToken()["errors"]!;
+            Assert.That(folded, Has.Count.EqualTo(2));
+        }
+
+        // A malformed paths array — a non-string entry — is refused like
+        // any token this condition never wrote; nothing is guessed.
+        [Test]
+        public void Check_NonStringPathEntry_IsRefused()
+        {
+            var parsed = JsonValue.Parse("{\"paths\":[42]}");
+            Assert.That(parsed.Ok, Is.True);
+            var condition = Condition(load: _ => null);
+
+            Assert.Throws<ArgumentException>(() => condition.Check(parsed.Value!));
+        }
+
+        // The Waiting-time fold runs the same strict attribution — the
+        // queued import's early errors are folded only when they genuinely
+        // name the waited path.
+        [Test]
+        public void InitialToken_SiblingPrefixCollision_NotFolded()
+        {
+            var reported = new[]
+            {
+                "Asset import failed for '" + PathA + ".bak' - sibling",
+                "Asset import failed for '" + PathA + "' - own error",
+            };
+
+            var token = AssetImportedCondition.InitialToken(new[] { PathA }, reported);
+            var folded = (JArray)token.ToToken()["errors"]!;
+
+            Assert.That(folded, Has.Count.EqualTo(1));
+            Assert.That((string?)folded[0], Is.EqualTo(reported[1]));
         }
 
         // The fold is monotone: a second check of the same token adds

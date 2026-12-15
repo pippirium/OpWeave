@@ -66,6 +66,7 @@ using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
+using OpWeave.DocumentServices;
 using OpWeave.GraphToolkit;
 using OpWeave.UnityAdapter;
 using Unity.GraphToolkit.Editor;
@@ -135,7 +136,7 @@ namespace OpWeave.UnityAdapter.Tests
         // arrange scenarios leave it null so the save runs the production
         // dialog surface, which a batch child resolves to Cancel
         // (SPEC §0.6 SG-17 — never a silent write).
-        private static Func<GraphJsonSyncCheck, GraphJsonSyncChoice>? s_prompt;
+        private static Func<DocumentSyncCheck, DocumentSyncChoice>? s_prompt;
 
         /// <summary>The -executeMethod entry: dispatches on
         /// OWP_EPH_SCENARIO, writes fatal.txt and exits nonzero on any
@@ -254,7 +255,7 @@ namespace OpWeave.UnityAdapter.Tests
             var graph = NewGraph(FixtureV1);
             var first = SaveJson(graph);
             Require(
-                first.SaveStatus == GraphJsonSaveStatus.Saved &&
+                first.SaveStatus == DocumentSaveStatus.Saved &&
                 File.Exists(JsonPath),
                 "the first-link save must create " + JsonPath +
                     " (status " + first.SaveStatus + ")");
@@ -305,7 +306,7 @@ namespace OpWeave.UnityAdapter.Tests
             s_prompt = check =>
             {
                 prompts++;
-                return GraphJsonSyncChoice.OverwriteJson;
+                return DocumentSyncChoice.OverwriteJson;
             };
             ArmFault();
             SaveJson(graph);
@@ -332,11 +333,11 @@ namespace OpWeave.UnityAdapter.Tests
             s_prompt = check =>
             {
                 prompts++;
-                return GraphJsonSyncChoice.Cancel;
+                return DocumentSyncChoice.Cancel;
             };
             var result = SaveJson(graph);
             Require(
-                result.SaveStatus == GraphJsonSaveStatus.Saved,
+                result.SaveStatus == DocumentSaveStatus.Saved,
                 "recovery must reconcile to Saved, got " + result.SaveStatus);
             Require(prompts == 0, "recovery must not prompt (saw " + prompts + ")");
             Require(
@@ -389,7 +390,7 @@ namespace OpWeave.UnityAdapter.Tests
                 prompts++;
                 revisions.Add(check.PresentedRevision ?? "<none>");
                 return prompts == 1
-                    ? GraphJsonSyncChoice.Cancel
+                    ? DocumentSyncChoice.Cancel
                     : ChoiceOf(choice);
             };
 
@@ -434,7 +435,7 @@ namespace OpWeave.UnityAdapter.Tests
                     "Reload must not write the JSON");
                 Require(
                     graph.syncedGuiOwnedHash ==
-                        GraphJsonFile.GuiOwnedHash(
+                        WorkflowDocumentFile.GuiOwnedHash(
                             WorkflowSerializer.Read(
                                 System.Text.Encoding.UTF8.GetString(disk)).Value!),
                     "Reload must record the published document's projection");
@@ -463,7 +464,7 @@ namespace OpWeave.UnityAdapter.Tests
             var graph = NewGraph(FixtureV1);
             var first = SaveJson(graph);
             Require(
-                first.SaveStatus == GraphJsonSaveStatus.Saved,
+                first.SaveStatus == DocumentSaveStatus.Saved,
                 "the first-link save must succeed before the invalid-intent gate");
             var jsonBefore = File.ReadAllBytes(JsonPath);
             var coordinator = GraphJsonSync.Coordinator();
@@ -541,7 +542,7 @@ namespace OpWeave.UnityAdapter.Tests
             Require(revisions[0] == diskHash,
                 "the prompt must be bound to the new disk revision");
             Require(
-                result.SaveStatus == GraphJsonSaveStatus.Saved ||
+                result.SaveStatus == DocumentSaveStatus.Saved ||
                 result.Outcome == GraphJsonSyncOutcome.Reloaded ||
                 result.Outcome == GraphJsonSyncOutcome.Overwritten,
                 "the choice must complete, got " + result.Outcome);
@@ -613,7 +614,7 @@ namespace OpWeave.UnityAdapter.Tests
             var exported = GraphJsonConverter.Export(graph, disk.Value!);
             Require(exported.Ok && exported.Value is not null,
                 "the graph must project over the disk document");
-            return GraphJsonFile.GuiOwnedHash(exported.Value!);
+            return WorkflowDocumentFile.GuiOwnedHash(exported.Value!);
         }
 
         // The intent record path for this graph, or null when none exists.
@@ -643,12 +644,12 @@ namespace OpWeave.UnityAdapter.Tests
         private static string? IntentOutputHashOf(OpWeaveGraph graph) =>
             ValidIntentOf(graph)?.OutputHash;
 
-        private static GraphJsonSyncChoice ChoiceOf(string choice) =>
+        private static DocumentSyncChoice ChoiceOf(string choice) =>
             choice switch
             {
-                "reload" => GraphJsonSyncChoice.ReloadJson,
-                "cancel" => GraphJsonSyncChoice.Cancel,
-                "overwrite" => GraphJsonSyncChoice.OverwriteJson,
+                "reload" => DocumentSyncChoice.ReloadJson,
+                "cancel" => DocumentSyncChoice.Cancel,
+                "overwrite" => DocumentSyncChoice.OverwriteJson,
                 _ => throw new InvalidOperationException(
                     "unknown OWP_W53_CHOICE '" + choice + "'"),
             };

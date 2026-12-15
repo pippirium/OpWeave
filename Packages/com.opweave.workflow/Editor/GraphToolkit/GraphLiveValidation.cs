@@ -9,6 +9,7 @@ using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Registry;
+using OpWeave.DocumentServices;
 using OpWeave.UnityAdapter;
 using Unity.GraphToolkit.Editor;
 using UnityEditor;
@@ -125,9 +126,6 @@ namespace OpWeave.GraphToolkit
         internal static Func<Result<RunPolicyEnvironment>?> PolicyEnvironment =
             DefaultPolicyEnvironment;
 
-        private static readonly IReadOnlyDictionary<string, TypeRef> s_noPortTypes =
-            new Dictionary<string, TypeRef>(StringComparer.Ordinal);
-
         // ── OnGraphChanged ──────────────────────────────────────────────
 
         /// <summary>
@@ -235,55 +233,26 @@ namespace OpWeave.GraphToolkit
             {
                 throw new ArgumentNullException(nameof(graph));
             }
-            var outcome = new CompileOutcome();
-            var exported = GraphJsonConverter.Export(graph, BaseDocument());
-            Append(outcome.Diagnostics, exported.Diagnostics);
-            if (!exported.Ok)
+            // The presentation-neutral compile lives in
+            // DocumentValidation: the graph supplies the §H7 export as
+            // the document producer, the runner host's policy
+            // environment and the toolkit registry's snapshot; the
+            // outcome maps back into this surface's per-node diagnostic
+            // shape.
+            var shared = DocumentValidation.Compile(
+                () => GraphJsonConverter.Export(graph, BaseDocument()),
+                PolicyEnvironment,
+                GraphToolkitRegistry.SnapshotSource,
+                mode, actor);
+            var outcome = new CompileOutcome
             {
-                return outcome;
-            }
-            var environment = PolicyEnvironment();
-            if (!environment.HasValue)
-            {
-                outcome.EnvironmentUnavailable = true;
-                return outcome;
-            }
-            var envResult = environment.Value;
-            Append(outcome.Diagnostics, envResult.Diagnostics);
-            if (!envResult.Ok)
-            {
-                return outcome;
-            }
-            var snapshot = GraphToolkitRegistry.SnapshotSource();
-            if (snapshot is null)
-            {
-                outcome.RegistryUnavailable = true;
-                return outcome;
-            }
-            var bound = envResult.Value!;
-            var document = exported.Value!;
-            outcome.Document = document;
-            outcome.Snapshot = snapshot;
-            var declared = DeclaredInputTypes(document, snapshot);
-            var refs = new RefResolver();
-            var compiler = UnityWorkflowCompiler.Create(
-                snapshot,
-                (nodeId, parameters) => new UnityStaticContext(
-                    nodeId,
-                    parameters,
-                    declared.TryGetValue(nodeId, out var types)
-                        ? types
-                        : s_noPortTypes,
-                    snapshot.Types,
-                    refs),
-                new UnityTypeProbe(),
-                UnityPlanProvenance.Capture(bound.IntegrityLevel, TypeProviders()),
-                policyFor: bound.PolicyFor,
-                allowedPaths: bound.AllowedPaths);
-            outcome.Report = compiler.Validate(
-                new ValidationRequest(document, null, mode, actor));
-            Append(outcome.Diagnostics, outcome.Report.Errors);
-            Append(outcome.Diagnostics, outcome.Report.Warnings);
+                Document = shared.Document,
+                Snapshot = shared.Snapshot,
+                Report = shared.Report,
+                EnvironmentUnavailable = shared.EnvironmentUnavailable,
+                RegistryUnavailable = shared.RegistryUnavailable,
+            };
+            Append(outcome.Diagnostics, shared.Diagnostics);
             return outcome;
         }
 
@@ -583,54 +552,6 @@ namespace OpWeave.GraphToolkit
             }
             return null;
         }
-
-        // The per-node declared input-port Type IDs the UnityStaticContext
-        // factory closes over — the same map the Agent backend builds, so a
-        // live validation converts parameters identically to a run.
-        private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, TypeRef>>
-            DeclaredInputTypes(WorkflowDocument document, RegistrySnapshot snapshot)
-        {
-            var declared =
-                new Dictionary<string, IReadOnlyDictionary<string, TypeRef>>(
-                    StringComparer.Ordinal);
-            var nodes = document.Nodes;
-            for (var i = 0; i < nodes.Count; i++)
-            {
-                var types = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
-                var registered = snapshot.Find(nodes[i].Operation, nodes[i].Version);
-                if (registered is not null)
-                {
-                    var inputs = registered.Descriptor.Inputs;
-                    for (var p = 0; p < inputs.Count; p++)
-                    {
-                        var parsed = TypeRef.Parse(inputs[p].Type);
-                        if (parsed.Ok)
-                        {
-                            types[inputs[p].Name] = parsed.Value!;
-                        }
-                    }
-                }
-                declared[nodes[i].Id] = types;
-            }
-            return declared;
-        }
-
-        // The TypeProvider set of the last stage-4 build — the weak
-        // fingerprint bindings the §D7 planHash material needs; the standard
-        // pair is the same fallback the runner host's empty registry uses.
-        private static IReadOnlyList<TypeProviderCandidate> TypeProviders() =>
-            RegistryBuildHost.Latest?.Providers ?? StandardTypeProviders();
-
-        private static IReadOnlyList<TypeProviderCandidate> StandardTypeProviders() =>
-            new[]
-            {
-                new TypeProviderCandidate(
-                    CoreTypeProvider.ProviderId, new CoreTypeProvider(),
-                    OperationOrigin.Standard),
-                new TypeProviderCandidate(
-                    UnityTypeProvider.ProviderId, new UnityTypeProvider(),
-                    OperationOrigin.Standard),
-            };
 
         // The deferral: a delayCall pump drains due actions on the editor
         // main thread — no background thread ever touches graph objects.
