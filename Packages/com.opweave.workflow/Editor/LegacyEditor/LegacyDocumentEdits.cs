@@ -199,6 +199,211 @@ namespace OpWeave.LegacyEditor
         }
 
         /// <summary>
+        /// Adds or replaces one Workflow Input (SPEC §A6). Replacement is
+        /// addressed by <paramref name="originalId"/> so an id edit is one
+        /// immutable document edit; a null original id appends a new input.
+        /// Dependent inputBindings are never rewritten or deleted here —
+        /// a rename intentionally leaves them as missing-reference content
+        /// for validation to diagnose (§H9, OW-VAL-011).
+        /// </summary>
+        internal static LegacyEditResult UpsertWorkflowInput(
+            WorkflowDocument document,
+            string? originalId,
+            WorkflowInput input)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            if (input is null) throw new ArgumentNullException(nameof(input));
+            return Apply(document, data =>
+            {
+                data.Inputs ??= new List<WorkflowInput>();
+                var index = originalId is null
+                    ? -1
+                    : IndexOfInput(data.Inputs, originalId);
+                if (index >= 0)
+                {
+                    data.Inputs[index] = input;
+                }
+                else
+                {
+                    data.Inputs.Add(input);
+                }
+            });
+        }
+
+        /// <summary>Removes exactly the named Workflow Input and no dependent binding.</summary>
+        internal static LegacyEditResult DeleteWorkflowInput(
+            WorkflowDocument document, string inputId)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            if (inputId is null) throw new ArgumentNullException(nameof(inputId));
+            return Apply(document, data =>
+            {
+                if (data.Inputs is null) return;
+                var index = IndexOfInput(data.Inputs, inputId);
+                if (index >= 0) data.Inputs.RemoveAt(index);
+            });
+        }
+
+        /// <summary>
+        /// Adds or replaces one Workflow Output. Replacement is addressed by
+        /// <paramref name="originalId"/>; invalid endpoint references are
+        /// preserved for validation rather than repaired.
+        /// </summary>
+        internal static LegacyEditResult UpsertWorkflowOutput(
+            WorkflowDocument document,
+            string? originalId,
+            WorkflowOutput output)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            if (output is null) throw new ArgumentNullException(nameof(output));
+            return Apply(document, data =>
+            {
+                data.Outputs ??= new List<WorkflowOutput>();
+                var index = originalId is null
+                    ? -1
+                    : IndexOfOutput(data.Outputs, originalId);
+                if (index >= 0)
+                {
+                    data.Outputs[index] = output;
+                }
+                else
+                {
+                    data.Outputs.Add(output);
+                }
+            });
+        }
+
+        /// <summary>Removes exactly the named Workflow Output.</summary>
+        internal static LegacyEditResult DeleteWorkflowOutput(
+            WorkflowDocument document, string outputId)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            if (outputId is null) throw new ArgumentNullException(nameof(outputId));
+            return Apply(document, data =>
+            {
+                if (data.Outputs is null) return;
+                var index = IndexOfOutput(data.Outputs, outputId);
+                if (index >= 0) data.Outputs.RemoveAt(index);
+            });
+        }
+
+        /// <summary>
+        /// Appends one inputBinding exactly as entered. Duplicate sources and
+        /// missing references are representable document content: validation,
+        /// not this edit, reports them (SPEC §A6/§H9).
+        /// </summary>
+        internal static LegacyEditResult AddInputBinding(
+            WorkflowDocument document, InputBinding binding)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            if (binding is null) throw new ArgumentNullException(nameof(binding));
+            return Apply(document, data =>
+            {
+                data.InputBindings ??= new List<InputBinding>();
+                data.InputBindings.Add(binding);
+            });
+        }
+
+        /// <summary>
+        /// Removes the binding at one stable list index. Index addressing is
+        /// deliberate: duplicate identical bindings remain individually
+        /// editable instead of collapsing into one hidden delete.
+        /// </summary>
+        internal static LegacyEditResult RemoveInputBindingAt(
+            WorkflowDocument document, int index)
+        {
+            if (document is null) throw new ArgumentNullException(nameof(document));
+            return Apply(document, data =>
+            {
+                if (data.InputBindings is not null &&
+                    index >= 0 && index < data.InputBindings.Count)
+                {
+                    data.InputBindings.RemoveAt(index);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Writes the final positions of one completed node-move gesture —
+        /// one or many stable node ids — into <c>layout.nodes</c>. Entries
+        /// for nodes the document does not carry are ignored rather than
+        /// materialized: §A8 drops such keys on read, so writing one would
+        /// not round-trip. Every unrelated layout entry and note rides the
+        /// <see cref="WorkflowDocumentSession.ToData"/> composition
+        /// unchanged. A final position equal to the document's current
+        /// position produces the serializer-identical document
+        /// <see cref="Apply"/> already refuses as a no-op.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">An argument is null.</exception>
+        internal static LegacyEditResult SetNodePositions(
+            WorkflowDocument document,
+            IReadOnlyDictionary<string, LayoutNodePosition> positions)
+        {
+            if (document is null)
+            {
+                throw new ArgumentNullException(nameof(document));
+            }
+            if (positions is null)
+            {
+                throw new ArgumentNullException(nameof(positions));
+            }
+            if (positions.Count == 0)
+            {
+                return new LegacyEditResult(
+                    false, null,
+                    Array.Empty<Diagnostic>(), Array.Empty<string>());
+            }
+            var existing = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var node in document.Nodes)
+            {
+                existing.Add(node.Id);
+            }
+            var changed = new Dictionary<string, LayoutNodePosition>(
+                StringComparer.Ordinal);
+            foreach (var pair in positions)
+            {
+                if (pair.Key is null || pair.Value is null ||
+                    !existing.Contains(pair.Key))
+                {
+                    continue;
+                }
+                // A node without a layout entry renders at the origin.
+                // Treat that as its current effective position as well:
+                // a zero-delta drop must not materialize an absent or
+                // explicit-null layout member merely because the pointer
+                // gesture completed (SPEC §A2/A8 presence distinctions).
+                if (document.Layout?.Nodes is { } current &&
+                    current.TryGetValue(pair.Key, out var position) &&
+                    position is not null)
+                {
+                    if (position.X == pair.Value.X && position.Y == pair.Value.Y)
+                    {
+                        continue;
+                    }
+                }
+                else if (pair.Value.X == 0d && pair.Value.Y == 0d)
+                {
+                    continue;
+                }
+                changed[pair.Key] = pair.Value;
+            }
+            if (changed.Count == 0)
+            {
+                return new LegacyEditResult(
+                    false, null,
+                    Array.Empty<Diagnostic>(), Array.Empty<string>());
+            }
+            return Apply(document, data =>
+            {
+                var target = Positions(data);
+                foreach (var pair in changed)
+                {
+                    target[pair.Key] = pair.Value;
+                }
+            });
+        }
+
+        /// <summary>
         /// Removes the named nodes together with every incident
         /// <c>controlEdges</c> and <c>dataEdges</c> entry and their
         /// <c>layout.nodes</c> keys (SPEC §H9 仕様 4). Dangling
@@ -661,6 +866,24 @@ namespace OpWeave.LegacyEditor
             value = parsed.Value.ToToken();
             error = null;
             return true;
+        }
+
+        private static int IndexOfInput(IList<WorkflowInput> inputs, string id)
+        {
+            for (var i = 0; i < inputs.Count; i++)
+            {
+                if (string.Equals(inputs[i].Id, id, StringComparison.Ordinal)) return i;
+            }
+            return -1;
+        }
+
+        private static int IndexOfOutput(IList<WorkflowOutput> outputs, string id)
+        {
+            for (var i = 0; i < outputs.Count; i++)
+            {
+                if (string.Equals(outputs[i].Id, id, StringComparison.Ordinal)) return i;
+            }
+            return -1;
         }
 
         // ── internals ─────────────────────────────────────────────────

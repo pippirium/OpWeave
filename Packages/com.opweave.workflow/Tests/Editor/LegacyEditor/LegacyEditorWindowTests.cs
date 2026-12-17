@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -1531,6 +1532,371 @@ namespace OpWeave.LegacyEditor.Tests
         }
 
         [Test]
+        public void WorkflowIOEdits_SaveCloseReopen_RoundTripAndPreserveReferences()
+        {
+            var stored = StoredPath("workflow-io.opweave.json");
+            var window = AuthoringWindow("workflow-io.opweave.json", Doc());
+            var before = ReadBytes(stored);
+            var input = new WorkflowInput(
+                "seed", "core.Int", true,
+                JsonValue.Parse("0").Value, "input description");
+            var addedInput = window.UpsertInputEdit(null, input);
+            Assert.IsTrue(addedInput.Applied, string.Join(";", addedInput.Diagnostics));
+            var renamed = window.UpsertInputEdit(
+                "seed", input with { Id = "renamed", Required = false });
+            Assert.IsTrue(renamed.Applied);
+            var binding = window.AddBindingEdit(
+                new InputBinding("seed", new PortRef("work", "in")));
+            Assert.IsTrue(binding.Applied);
+            var output = window.UpsertOutputEdit(
+                null, new WorkflowOutput(
+                    "result", new PortRef("work", "out"), "output description"));
+            Assert.IsTrue(output.Applied);
+            Assert.AreEqual(before, ReadBytes(stored),
+                "Workflow I/O edits never write file bytes before explicit save");
+
+            Assert.AreEqual(DocumentSyncOutcome.Saved,
+                window.SaveDocument()!.Outcome);
+            UnityEngine.Object.DestroyImmediate(window);
+            var reopened = OpenWindow(stored);
+            reopened.BuildView();
+            var roundTrip = reopened.Document!;
+            Assert.AreEqual(1, roundTrip.Inputs.Count);
+            Assert.AreEqual("renamed", roundTrip.Inputs[0].Id);
+            Assert.AreEqual("core.Int", roundTrip.Inputs[0].Type);
+            Assert.IsFalse(roundTrip.Inputs[0].Required);
+            Assert.AreEqual("0", roundTrip.Inputs[0].Default!.CanonicalText,
+                "the entered JsonValue is preserved without Codec normalization");
+            Assert.AreEqual("input description", roundTrip.Inputs[0].Description);
+            Assert.AreEqual(1, roundTrip.InputBindings.Count);
+            Assert.AreEqual("seed", roundTrip.InputBindings[0].FromInput,
+                "renaming the input does not silently rewrite or delete dependent bindings");
+            Assert.AreEqual("work", roundTrip.InputBindings[0].To.Node);
+            Assert.AreEqual("in", roundTrip.InputBindings[0].To.Port);
+            Assert.AreEqual(1, roundTrip.Outputs.Count);
+            Assert.AreEqual("result", roundTrip.Outputs[0].Id);
+            Assert.AreEqual("work", roundTrip.Outputs[0].From.Node);
+            Assert.AreEqual("out", roundTrip.Outputs[0].From.Port);
+            Assert.AreEqual("output description", roundTrip.Outputs[0].Description);
+
+            var deleteInput = reopened.DeleteInputEdit("renamed");
+            Assert.IsTrue(deleteInput.Applied);
+            Assert.AreEqual(1, reopened.Document!.InputBindings.Count,
+                "deleting an input preserves dependent references for OW-VAL-011 diagnosis");
+            var removeBinding = reopened.RemoveBindingAtEdit(0);
+            Assert.IsTrue(removeBinding.Applied);
+            Assert.AreEqual(0, reopened.Document.InputBindings.Count);
+            var deleteOutput = reopened.DeleteOutputEdit("result");
+            Assert.IsTrue(deleteOutput.Applied);
+            Assert.AreEqual(0, reopened.Document.Outputs.Count);
+        }
+
+        [Test]
+        public void WorkflowIOEdits_DuplicateAndMissingReferences_ArePreserved()
+        {
+            var window = AuthoringWindow("workflow-io-invalid.opweave.json", Doc());
+            Assert.IsTrue(window.UpsertInputEdit(
+                null, new WorkflowInput("seed", "core.Int", false)).Applied);
+            Assert.IsTrue(window.AddBindingEdit(
+                new InputBinding("seed", new PortRef("work", "in"))).Applied);
+            Assert.IsTrue(window.AddBindingEdit(
+                new InputBinding("seed", new PortRef("missing", "in"))).Applied);
+            Assert.IsTrue(window.UpsertOutputEdit(
+                null, new WorkflowOutput("result", new PortRef("missing", "out"))).Applied);
+
+            var document = window.Document!;
+            Assert.AreEqual(2, document.InputBindings.Count,
+                "duplicate-source and missing-reference content are not auto-repaired");
+            Assert.AreEqual("missing", document.InputBindings[1].To.Node);
+            Assert.AreEqual("missing", document.Outputs[0].From.Node);
+        }
+
+        [Test]
+        public void WorkflowInputDefaultParts_TypeMismatchAndRawMode_SelectGenericJson()
+        {
+            var window = Track(ScriptableObject.CreateInstance<LegacyWorkflowWindow>());
+            var boolInput = new WorkflowInput(
+                "flag", "core.Bool", false, JsonValue.Parse("true").Value!);
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Bool,
+                window.InputDefaultPartForEdit(boolInput),
+                "a matching core.Bool default starts on the typed control");
+
+            window.SetInputDefaultRawMode("flag", true);
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Json,
+                window.InputDefaultPartForEdit(boolInput),
+                "the generic JSON escape remains available for a typed bool");
+            window.SetInputDefaultRawMode("flag", false);
+
+            var objectValue = JsonValue.Parse("{\"x\":1}").Value!;
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Json,
+                window.InputDefaultPartForEdit(boolInput with { Default = objectValue }),
+                "a non-bool JsonValue is not captured by the bool control");
+            var stringInput = new WorkflowInput(
+                "name", "core.String", false, JsonValue.Parse("4").Value!);
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Json,
+                window.InputDefaultPartForEdit(stringInput),
+                "a non-string JsonValue is not captured by the string control");
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Int,
+                window.InputDefaultPartForEdit(
+                    stringInput with { Type = "core.Int" }));
+            Assert.AreEqual(
+                LegacyWorkflowWindow.InputDefaultPart.Float,
+                window.InputDefaultPartForEdit(
+                    stringInput with { Type = "core.Float" }));
+        }
+
+        [Test]
+        public void WorkflowInputDefaultNumber_AcceptsJsonNumbersAndRejectsNonNumbers()
+        {
+            Assert.IsTrue(LegacyWorkflowWindow.TryParseInputDefaultNumber(
+                "0.10", out var fractional, out var error));
+            Assert.IsNull(error);
+            Assert.AreEqual(JTokenType.Float, fractional!.ToToken().Type,
+                "the numeric part keeps the user's JSON value rather than coercing it");
+            Assert.IsTrue(LegacyWorkflowWindow.TryParseInputDefaultNumber(
+                "1e20", out var exponent, out _));
+            Assert.AreEqual(JTokenType.Float, exponent!.ToToken().Type);
+            Assert.IsTrue(LegacyWorkflowWindow.TryParseInputDefaultNumber(
+                "-2", out var integer, out _));
+            Assert.AreEqual(JTokenType.Integer, integer!.ToToken().Type);
+
+            Assert.IsFalse(LegacyWorkflowWindow.TryParseInputDefaultNumber(
+                "\"1\"", out _, out var stringError));
+            Assert.AreEqual(ErrorCodes.OW_WF_001, stringError!.Code);
+            Assert.IsFalse(LegacyWorkflowWindow.TryParseInputDefaultNumber(
+                "not-json", out _, out var parseError));
+            Assert.AreEqual(ErrorCodes.OW_WF_001, parseError!.Code);
+        }
+
+        [Test]
+        public void WorkflowIOState_RebuildFromDocument_ClearsDefaultDraftsAndRawMode()
+        {
+            var window = AuthoringWindow("workflow-io-reset.opweave.json", Doc());
+            var drafts = IoDefaultDrafts(window);
+            var rawMode = IoDefaultRawMode(window);
+            drafts["seed"] = "{";
+            rawMode.Add("seed");
+            Assert.AreEqual(1, drafts.Count);
+            Assert.AreEqual(1, rawMode.Count);
+
+            window.RebuildFromDocument(Doc(title: "Replacement"));
+
+            Assert.AreEqual(0, drafts.Count,
+                "an invalid default draft must not bleed into the replacement document");
+            Assert.AreEqual(0, rawMode.Count,
+                "a per-document JSON-mode flag must not bleed into the replacement document");
+        }
+
+        [Test]
+        public void WorkflowInputDefaultNull_SaveCloseReopen_RoundTripsDistinctFromAbsent()
+        {
+            var stored = StoredPath("workflow-io-null.opweave.json");
+            var window = AuthoringWindow("workflow-io-null.opweave.json", Doc());
+            var explicitNull = new WorkflowInput(
+                "nullable", "core.Json", false, JsonValue.Parse("null").Value!);
+            var absent = new WorkflowInput("absent", "core.Json", false);
+            Assert.IsTrue(window.UpsertInputEdit(null, explicitNull).Applied);
+            Assert.IsTrue(window.UpsertInputEdit(null, absent).Applied);
+            Assert.AreEqual(DocumentSyncOutcome.Saved, window.SaveDocument()!.Outcome);
+            UnityEngine.Object.DestroyImmediate(window);
+
+            var text = File.ReadAllText(FullPath(stored));
+            var inputs = (JArray)JObject.Parse(text)["inputs"]!;
+            var nullObject = (JObject)inputs[0];
+            var absentObject = (JObject)inputs[1];
+            Assert.AreEqual("nullable", nullObject["id"]!.Value<string>());
+            Assert.IsTrue(nullObject.TryGetValue("default", out var defaultToken));
+            Assert.AreEqual(JTokenType.Null, defaultToken!.Type,
+                "explicit JSON null is written as default:null");
+            Assert.AreEqual("absent", absentObject["id"]!.Value<string>());
+            Assert.IsFalse(absentObject.TryGetValue("default", out _),
+                "an absent default is not serialized as null");
+
+            var reopened = OpenWindow(stored);
+            reopened.BuildView();
+            Assert.AreEqual("null", reopened.Document!.Inputs[0].Default!.CanonicalText);
+            Assert.IsNull(reopened.Document.Inputs[1].Default,
+                "the absent-default state remains distinct from explicit null after reload");
+        }
+
+        [Test]
+        public void WorkflowIOEdits_InputsNullAndAbsentPresence_SurviveSaveRoundTrip()
+        {
+            var nullStored = StoredPath("workflow-inputs-null.opweave.json");
+            var nullWindow = AuthoringWindow(
+                "workflow-inputs-null.opweave.json", DocWithInputsPresence(MemberPresence.Null));
+            Assert.IsTrue(nullWindow.UpsertOutputEdit(
+                null, new WorkflowOutput("result", new PortRef("work", "out"))).Applied);
+            Assert.AreEqual(DocumentSyncOutcome.Saved, nullWindow.SaveDocument()!.Outcome);
+
+            var absentStored = StoredPath("workflow-inputs-absent.opweave.json");
+            var absentWindow = AuthoringWindow(
+                "workflow-inputs-absent.opweave.json", DocWithInputsPresence(MemberPresence.Absent));
+            Assert.IsTrue(absentWindow.UpsertOutputEdit(
+                null, new WorkflowOutput("result", new PortRef("work", "out"))).Applied);
+            Assert.AreEqual(DocumentSyncOutcome.Saved, absentWindow.SaveDocument()!.Outcome);
+
+            var nullText = File.ReadAllText(FullPath(nullStored));
+            var absentText = File.ReadAllText(FullPath(absentStored));
+            Assert.AreEqual(JTokenType.Null, JObject.Parse(nullText)["inputs"]!.Type,
+                "an unrelated Workflow I/O edit preserves explicit inputs:null");
+            Assert.IsFalse(JObject.Parse(absentText).TryGetValue("inputs", out _),
+                "an unrelated Workflow I/O edit does not materialize absent inputs");
+            Assert.AreEqual(
+                MemberPresence.Null,
+                WorkflowSerializer.Read(nullText).Value!.InputsPresence);
+            Assert.AreEqual(
+                MemberPresence.Absent,
+                WorkflowSerializer.Read(absentText).Value!.InputsPresence);
+        }
+
+        private static Dictionary<string, string> IoDefaultDrafts(
+            LegacyWorkflowWindow window) =>
+            (Dictionary<string, string>)typeof(LegacyWorkflowWindow)
+                .GetField("_ioDefaultDrafts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+
+        private static HashSet<string> IoDefaultRawMode(
+            LegacyWorkflowWindow window) =>
+            (HashSet<string>)typeof(LegacyWorkflowWindow)
+                .GetField("_ioDefaultRawMode", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window)!;
+
+        private static WorkflowDocument DocWithInputsPresence(MemberPresence presence) =>
+            WorkflowDocument.Create(new WorkflowDocumentData
+            {
+                SchemaVersion = "1.0",
+                Id = "workflow.inputs-" + presence.ToString().ToLowerInvariant(),
+                Title = "Inputs presence",
+                InputsPresence = presence,
+                Nodes = new List<NodeData>
+                {
+                    new NodeData
+                    {
+                        Id = "start", Operation = "core.start", Version = 1,
+                    },
+                    new NodeData
+                    {
+                        Id = "work", Operation = "test.work", Version = 1,
+                    },
+                },
+                ControlEdges = new List<ControlEdge>
+                {
+                    new ControlEdge("start", "work"),
+                },
+            }).Value!;
+
+        [Test]
+        public void NodeMoveGesture_SaveCloseReopen_RestoresPosition()
+        {
+            var stored = StoredPath("move.opweave.json");
+            var window = AuthoringWindow("move.opweave.json", Doc());
+            var before = ReadBytes(stored);
+            var view = window.View!;
+            var work = view.ElementFor("work")!;
+
+            work.SetPosition(new Rect(320, 140, 0, 0));
+            view.graphViewChanged(new GraphViewChange
+            {
+                movedElements = new List<GraphElement> { work },
+            });
+            view.FlushPendingMoves();
+
+            Assert.AreEqual(320, window.Document!.Layout!.Nodes["work"].X);
+            Assert.AreEqual(140, window.Document.Layout.Nodes["work"].Y);
+            Assert.IsTrue(window.hasUnsavedChanges,
+                "the applied move is unsaved document state");
+            Assert.AreEqual(before, ReadBytes(stored),
+                "a move alone never writes file bytes before explicit save");
+            Assert.AreEqual(320, view.ElementFor("work")!.style.left.value.value,
+                "the rebuilt projection reads the document position");
+
+            Assert.AreEqual(DocumentSyncOutcome.Saved,
+                window.SaveDocument()!.Outcome);
+            Assert.IsFalse(window.hasUnsavedChanges);
+            UnityEngine.Object.DestroyImmediate(window);
+
+            var reopened = OpenWindow(stored);
+            reopened.BuildView();
+            Assert.AreEqual(320, reopened.Document!.Layout!.Nodes["work"].X);
+            Assert.AreEqual(140, reopened.Document.Layout.Nodes["work"].Y);
+            Assert.AreEqual(320, reopened.View!.ElementFor("work")!.style.left.value.value,
+                "close/reopen restores the element from layout.nodes");
+            Assert.AreEqual(140, reopened.View.ElementFor("work")!.style.top.value.value);
+        }
+
+        [Test]
+        public void NodeMoveGesture_NoEffectiveChange_WritesNothing()
+        {
+            var stored = StoredPath("move-noop.opweave.json");
+            var window = AuthoringWindow("move-noop.opweave.json", Doc());
+            var beforeBytes = ReadBytes(stored);
+            var beforeDocument = WorkflowSerializer.Write(window.Document!);
+            var view = window.View!;
+            var work = view.ElementFor("work")!;
+
+            work.SetPosition(new Rect(200, 0, 0, 0));
+            view.graphViewChanged(new GraphViewChange
+            {
+                movedElements = new List<GraphElement> { work },
+            });
+            view.FlushPendingMoves();
+
+            Assert.AreEqual(beforeDocument, WorkflowSerializer.Write(window.Document!),
+                "a zero-delta move is not adopted as a document edit");
+            Assert.IsFalse(window.hasUnsavedChanges,
+                "a no-op move never dirties the window");
+            Assert.AreEqual(beforeBytes, ReadBytes(stored),
+                "a no-op move leaves file bytes untouched");
+        }
+
+        [Test]
+        public void NodeMoveGesture_UnknownLayoutEntry_FollowsReadDropRule()
+        {
+            // §A8's existing rule drops layout entries whose node id is
+            // absent while reading. Moving a real node must neither
+            // resurrect nor preserve that stale key through the save.
+            const string json =
+                @"{
+  ""schemaVersion"": ""1.0"",
+  ""id"": ""workflow.move-unknown"",
+  ""nodes"": [
+    {""id"": ""start"", ""operation"": ""core.start"", ""version"": 1},
+    {""id"": ""work"", ""operation"": ""test.work"", ""version"": 1}
+  ],
+  ""controlEdges"": [],
+  ""layout"": {""nodes"": {""ghost"": {""x"": 999, ""y"": 999}, ""work"": {""x"": 200, ""y"": 0}}, ""notes"": []}
+}
+";
+            var stored = StoredPath("move-unknown.opweave.json");
+            File.WriteAllText(FullPath(stored), json);
+            var window = OpenWindow(stored);
+            window.BuildView();
+            Assert.IsFalse(window.Document!.Layout!.Nodes.ContainsKey("ghost"),
+                "the §A3 reader drops the unknown-node layout entry");
+            var work = window.View!.ElementFor("work")!;
+            work.SetPosition(new Rect(240, 80, 0, 0));
+            window.View.graphViewChanged(new GraphViewChange
+            {
+                movedElements = new List<GraphElement> { work },
+            });
+            window.View.FlushPendingMoves();
+            Assert.AreEqual(DocumentSyncOutcome.Saved,
+                window.SaveDocument()!.Outcome);
+
+            var written = File.ReadAllText(FullPath(stored));
+            StringAssert.Contains("\"work\"", written);
+            Assert.IsFalse(written.Contains("\"ghost\""),
+                "the stale unknown-node entry is not written back");
+            Assert.AreEqual(240, ReadDocument(stored).Value!.Layout!.Nodes["work"].X);
+        }
+
+        [Test]
         public void BoundaryEdges_RejectedDeleteAndEndpointDrag_LeaveDocumentAndGraphUnchanged()
         {
             // §H9 仕様 11/12: inputs/inputBindings/outputs are displayed but
@@ -1760,6 +2126,188 @@ namespace OpWeave.LegacyEditor.Tests
             Assert.AreEqual(1, window.Document!.Nodes.Count);
             Assert.IsNull(window.InspectedNodeId,
                 "deleting the inspected node closes the inspector");
+        }
+
+        // ── Multi-document routing (SPEC §H9 仕様 1, §G0) ───────────
+
+        [Test]
+        public void TwoDocuments_InterleavedEditAndSave_StayBoundToTheirOwnPaths()
+        {
+            var firstStored = StoredPath("first.opweave.json");
+            var secondStored = StoredPath("second.opweave.json");
+            var first = AuthoringWindow("first.opweave.json",
+                Doc(id: "workflow.first", x: 1));
+            var second = AuthoringWindow("second.opweave.json",
+                Doc(id: "workflow.second", x: 2));
+            var secondBytes = ReadBytes(secondStored);
+
+            var view = first.View!;
+            view.AddToSelection(view.ElementFor("work")!);
+            view.deleteSelection("Delete", GraphView.AskUser.DontAskUser);
+
+            Assert.AreEqual(1, first.Document!.Nodes.Count,
+                "the first document loses its edited node");
+            Assert.AreEqual(2, second.Document!.Nodes.Count,
+                "the second document does not observe the first edit");
+            Assert.AreEqual("workflow.second", second.Document.Id,
+                "the second window keeps its own document identity");
+
+            first.SaveDocument();
+
+            Assert.IsFalse(first.hasUnsavedChanges,
+                "the first explicit save applies to its own document");
+            Assert.AreEqual(1, ReadDocument(firstStored).Value!.Nodes.Count,
+                "the first file records the first window's edit");
+            Assert.AreEqual(secondBytes, ReadBytes(secondStored),
+                "the first save never writes the second document's file");
+            Assert.AreEqual(2, ReadDocument(secondStored).Value!.Nodes.Count,
+                "the second file keeps its original document");
+            Assert.IsFalse(second.hasUnsavedChanges,
+                "the untouched second document remains clean");
+        }
+
+        [Test]
+        public void TwoDocuments_ReverseOrderEditsAndSaves_StayBoundToTheirOwnPaths()
+        {
+            var firstStored = StoredPath("reverse-first.opweave.json");
+            var secondStored = StoredPath("reverse-second.opweave.json");
+            var first = AuthoringWindow("reverse-first.opweave.json",
+                Doc(id: "workflow.reverse-first", x: 1));
+            var second = AuthoringWindow("reverse-second.opweave.json",
+                Doc(id: "workflow.reverse-second", x: 2));
+            var firstBytes = ReadBytes(firstStored);
+
+            var secondView = second.View!;
+            secondView.AddToSelection(secondView.ElementFor("work")!);
+            secondView.deleteSelection("Delete", GraphView.AskUser.DontAskUser);
+
+            Assert.AreEqual(2, first.Document!.Nodes.Count,
+                "the first-opened document does not observe the second edit");
+            Assert.AreEqual(1, second.Document!.Nodes.Count,
+                "the second-opened document loses only its own edited node");
+
+            second.SaveDocument();
+
+            Assert.AreEqual(firstBytes, ReadBytes(firstStored),
+                "the second save never writes the first-opened document's file");
+            Assert.AreEqual(1, ReadDocument(secondStored).Value!.Nodes.Count,
+                "the second file records the second window's edit");
+            Assert.IsFalse(first.hasUnsavedChanges,
+                "the untouched first document remains clean");
+            Assert.IsFalse(second.hasUnsavedChanges,
+                "the second explicit save applies to its own document");
+        }
+
+        [Test]
+        public void TwoDocuments_SelectionAndValidationStayBoundToOwningWindow()
+        {
+            var first = AuthoringWindow("route-first.opweave.json",
+                Doc(id: "workflow.route-first", x: 1));
+            var second = AuthoringWindow("route-second.opweave.json",
+                Doc(id: "workflow.route-second", x: 2));
+
+            first.View!.AddToSelection(first.View.ElementFor("work")!);
+            Assert.AreEqual("work", first.InspectedNodeId);
+            Assert.IsNull(second.InspectedNodeId,
+                "the first selection must not inspect the second document");
+
+            second.View!.AddToSelection(second.View.ElementFor("work")!);
+            Assert.AreEqual("work", first.InspectedNodeId,
+                "the second selection must not replace the first inspector");
+            Assert.AreEqual("work", second.InspectedNodeId);
+
+            first.PublishValidationDiagnostics(new[]
+            {
+                new Diagnostic(
+                    "OW-VAL-001", Severity.Error, "first fixture", NodeId: "work"),
+            });
+            StringAssert.Contains("OW-VAL-001", first.View.BadgeFor("work")!,
+                "the first validation result lands on the first document's node");
+            Assert.IsNull(second.View.BadgeFor("work"),
+                "the first validation result never badges the second document");
+            Assert.AreEqual(0, second.UnmappedDiagnostics.Count,
+                "the first validation result never fills the second diagnostics list");
+
+            second.PublishValidationDiagnostics(new[]
+            {
+                new Diagnostic(
+                    "OW-VAL-004", Severity.Error, "second fixture", NodeId: "work"),
+            });
+            StringAssert.Contains("OW-VAL-001", first.View.BadgeFor("work")!,
+                "the second validation publication does not replace the first window's badges");
+            StringAssert.Contains("OW-VAL-004", second.View.BadgeFor("work")!,
+                "the second validation result lands on its own node");
+        }
+
+        [Test]
+        public void TwoDocuments_RegistryRefresh_RefreshesEachWindowWithoutCrossingState()
+        {
+            LegacyJsonSync.RegistrySnapshotSource = () => null;
+            var scheduled = new Queue<Action>();
+            LegacyLiveValidation.Schedule = (_, action) => scheduled.Enqueue(action);
+            var firstStored = StoredPath("refresh-first.opweave.json");
+            var secondStored = StoredPath("refresh-second.opweave.json");
+            WriteDocument(firstStored, Doc(id: "workflow.refresh-first", x: 1));
+            WriteDocument(secondStored, Doc(id: "workflow.refresh-second", x: 2));
+            var first = OpenWindow(firstStored);
+            first.BuildView();
+            var second = OpenWindow(secondStored);
+            second.BuildView();
+            while (scheduled.Count > 0)
+            {
+                scheduled.Dequeue()();
+            }
+            first.View!.AddToSelection(first.View.ElementFor("work")!);
+            var firstDocument = WorkflowSerializer.Write(first.Document!);
+            var secondDocument = WorkflowSerializer.Write(second.Document!);
+            LegacyRegistryRefresh.WindowsSource = () => new[] { first, second };
+
+            LegacyRegistryRefresh.OnRegistryChanged(new[]
+            {
+                new RegistryChange(
+                    "removed", "test.work", 1, null,
+                    Array.Empty<Diagnostic>()),
+            });
+
+            Assert.AreEqual(2, scheduled.Count,
+                "each open window re-arms its own validation pass");
+            Assert.AreEqual(firstDocument, WorkflowSerializer.Write(first.Document!),
+                "the refresh never writes the first document");
+            Assert.AreEqual(secondDocument, WorkflowSerializer.Write(second.Document!),
+                "the refresh never writes the second document");
+            Assert.AreEqual("work", first.InspectedNodeId,
+                "the first window keeps its own inspector selection");
+            Assert.IsNull(second.InspectedNodeId,
+                "the refresh never copies the first selection into the second window");
+        }
+
+        [Test]
+        public void TwoDocuments_CloseOneAndReopen_LeavesSurvivingWindowIndependent()
+        {
+            var firstStored = StoredPath("close-first.opweave.json");
+            var first = AuthoringWindow("close-first.opweave.json",
+                Doc(id: "workflow.close-first", x: 1));
+            var second = AuthoringWindow("close-second.opweave.json",
+                Doc(id: "workflow.close-second", x: 2));
+            second.View!.AddToSelection(second.View.ElementFor("work")!);
+
+            UnityEngine.Object.DestroyImmediate(first);
+            _windows.Remove(first);
+            second.PerformOpenCheck();
+
+            Assert.AreEqual("workflow.close-second", second.Document!.Id,
+                "closing the first window must not rebind the survivor");
+            Assert.AreEqual("work", second.InspectedNodeId,
+                "closing the first window must not clear the survivor's inspector");
+            Assert.AreEqual(2, second.Document.Nodes.Count,
+                "closing the first window must not edit the survivor's document");
+
+            var reopened = OpenWindow(firstStored);
+            Assert.AreEqual("workflow.close-first", reopened.Document!.Id,
+                "the reopened window reads its own file rather than the survivor's session");
+            Assert.AreEqual(2, reopened.Document.Nodes.Count);
+            Assert.IsFalse(reopened.hasUnsavedChanges,
+                "the reopened document is clean from its own file");
         }
 
         // ── Seams' housekeeping ──────────────────────────────────────

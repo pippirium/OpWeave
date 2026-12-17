@@ -87,10 +87,17 @@ namespace OpWeave.LegacyEditor
         // The Project-window open of a selected .opweave.json (SPEC §H9
         // 仕様 1): the same path opens its single document window — a
         // second open focuses the existing one.
+#if UNITY_6000_5_OR_NEWER
+        [OnOpenAsset]
+        private static bool OnOpenWorkflowJson(EntityId entityId, int line)
+        {
+            var path = AssetDatabase.GetAssetPath(entityId);
+#else
         [OnOpenAsset]
         private static bool OnOpenWorkflowJson(int instanceID, int line)
         {
             var path = AssetDatabase.GetAssetPath(instanceID);
+#endif
             if (path is null ||
                 !path.EndsWith(WorkflowExtension, StringComparison.OrdinalIgnoreCase))
             {

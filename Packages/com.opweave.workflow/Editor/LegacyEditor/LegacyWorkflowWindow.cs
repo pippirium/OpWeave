@@ -38,7 +38,7 @@ namespace OpWeave.LegacyEditor
     /// document, baseline revision and path survive a recompile and the
     /// view is rebuilt from the document (§H9 仕様 9).
     /// </summary>
-    internal sealed class LegacyWorkflowWindow : EditorWindow, DocumentSyncSurface
+    internal sealed partial class LegacyWorkflowWindow : EditorWindow, DocumentSyncSurface
     {
         // ── The lane's serialized record (its persisted state) ────────
         // The recorded link of SPEC §H7 item 3; empty while the window is
@@ -109,7 +109,7 @@ namespace OpWeave.LegacyEditor
         // controlEdges. Matched by reference: only the dragged Edge still
         // carries the removed LegacyEdgeRef, every rebuild mints fresh
         // ones. Cleared by the next edit.
-        private (LegacyEdgeRef Edge, WorkflowDocument Before)? _detachedEdge;
+        private (LegacyEdgeRef Edge, WorkflowDocument Before, List<WorkflowDocument> RedoBefore)? _detachedEdge;
         private Vector2 _inspectorScroll;
         private Vector2 _diagnosticsScroll;
 
@@ -195,6 +195,7 @@ namespace OpWeave.LegacyEditor
             m_linkedPath = storedPath;
             AdoptDocument(document);
             AdoptBaseline(storedPath, document, disk.BytesHash);
+            ClearDocumentEditHistory();
             UpdateTitle();
             UpdateDirtyFlag();
             return true;
@@ -218,6 +219,7 @@ namespace OpWeave.LegacyEditor
             {
                 AdoptDocument(document);
             }
+            ClearDocumentEditHistory();
             UpdateTitle();
             UpdateDirtyFlag();
             return seeded;
@@ -277,6 +279,10 @@ namespace OpWeave.LegacyEditor
         {
             var root = rootVisualElement;
             root.Clear();
+            root.UnregisterCallback<KeyDownEvent>(
+                OnUndoRedoShortcut, TrickleDown.TrickleDown);
+            root.RegisterCallback<KeyDownEvent>(
+                OnUndoRedoShortcut, TrickleDown.TrickleDown);
             var toolbar = new IMGUIContainer(DrawToolbar)
             {
                 style = { height = 22f },
@@ -319,7 +325,9 @@ namespace OpWeave.LegacyEditor
             };
             _view = new LegacyGraphView();
             _view.ConnectRequested = OnConnectRequested;
+            _view.ConnectCancelled = OnConnectCancelled;
             _view.DeleteRequested = OnDeleteRequested;
+            _view.MoveRequested = OnMoveRequested;
             _view.AddOperationRequested = OnAddOperationRequested;
             _view.NodeSelectionChanged = OnNodeSelectionChanged;
             body.Add(_view);
@@ -422,6 +430,20 @@ namespace OpWeave.LegacyEditor
             if (GUILayout.Button("Open...", EditorStyles.toolbarButton))
             {
                 LegacyEditorCommands.OpenWithPicker(this);
+            }
+            using (new EditorGUI.DisabledScope(!CanUndoDocumentEdit))
+            {
+                if (GUILayout.Button("Undo", EditorStyles.toolbarButton))
+                {
+                    UndoDocumentEdit();
+                }
+            }
+            using (new EditorGUI.DisabledScope(!CanRedoDocumentEdit))
+            {
+                if (GUILayout.Button("Redo", EditorStyles.toolbarButton))
+                {
+                    RedoDocumentEdit();
+                }
             }
             using (new EditorGUI.DisabledScope(Document is null))
             {
@@ -754,9 +776,14 @@ namespace OpWeave.LegacyEditor
 
         private LegacyEditResult ApplyEdit(LegacyEditResult result)
         {
+            var before = Document;
             _detachedEdge = null;
             if (result.Applied && result.Document is { } next)
             {
+                if (before is not null)
+                {
+                    RecordUndoableEdit(before);
+                }
                 _rejectedEdits.Clear();
                 AdoptEdit(next);
             }
@@ -824,7 +851,31 @@ namespace OpWeave.LegacyEditor
             if (!result.Applied && detached is { } removed &&
                 ReferenceEquals(removed.Edge, rerouted))
             {
-                AdoptEdit(removed.Before);
+                RestoreCancelledDetachedEdge(removed.Before, removed.RedoBefore);
+            }
+        }
+
+        // Empty-canvas and incompatible-port drops never produce a connect
+        // request. When the drag started from an existing document edge,
+        // its provisional delete is cancelled as a whole instead.
+        private void OnConnectCancelled(LegacyEdgeRef rerouted)
+        {
+            if (_detachedEdge is { } removed &&
+                ReferenceEquals(removed.Edge, rerouted))
+            {
+                RestoreCancelledDetachedEdge(removed.Before, removed.RedoBefore);
+            }
+        }
+
+        // One completed move gesture → one immutable layout edit. The edit
+        // layer's serializer-equality check makes a click or zero-delta drag
+        // a non-edit, and only the explicit Save path may publish the result.
+        private void OnMoveRequested(
+            IReadOnlyDictionary<string, LayoutNodePosition> positions)
+        {
+            if (Document is { } document)
+            {
+                ApplyEdit(LegacyDocumentEdits.SetNodePositions(document, positions));
             }
         }
 
@@ -851,11 +902,16 @@ namespace OpWeave.LegacyEditor
                         break;
                 }
             }
+            // Capture the redo future before the provisional delete: the
+            // central edit boundary must clear it if the delete stands, but
+            // a cancelled endpoint re-drag later proves there was no net
+            // forward edit and restores this snapshot.
+            var redoBefore = new List<WorkflowDocument>(_redoDocuments);
             var result = ApplyEdit(
                 LegacyDocumentEdits.DeleteElements(document, nodeIds, edges));
             if (result.Applied && nodeIds.Count == 0 && edges.Count == 1)
             {
-                _detachedEdge = (edges[0], document);
+                _detachedEdge = (edges[0], document, redoBefore);
             }
         }
 
@@ -874,7 +930,7 @@ namespace OpWeave.LegacyEditor
 
         // The picker's add funnel: the §A4-grammar id is generated at
         // write time (§H9 仕様 4), the position lands in layout.nodes.
-        private LegacyEditResult AddOperationAt(
+        internal LegacyEditResult AddOperationAt(
             RegisteredOperation operation, Vector2 position)
         {
             if (Document is not { } document)
@@ -901,14 +957,14 @@ namespace OpWeave.LegacyEditor
 
         // The inspector's parameter funnels — the edit result returns so
         // the pane can keep its draft when a write is rejected.
-        private LegacyEditResult SetParameterEdit(
+        internal LegacyEditResult SetParameterEdit(
             string nodeId, string portName, JToken value) =>
             Document is { } document
                 ? ApplyEdit(LegacyDocumentEdits.SetParameter(
                     document, nodeId, portName, value))
                 : LegacyEditResult.Rejected(Array.Empty<Diagnostic>());
 
-        private LegacyEditResult ClearParameterEdit(
+        internal LegacyEditResult ClearParameterEdit(
             string nodeId, string portName) =>
             Document is { } document
                 ? ApplyEdit(LegacyDocumentEdits.ClearParameter(
@@ -1044,16 +1100,21 @@ namespace OpWeave.LegacyEditor
         private void DrawInspector()
         {
             _inspectorScroll = EditorGUILayout.BeginScrollView(_inspectorScroll);
-            if (Document is { } document && _inspectedNodeId is { } nodeId)
+            if (Document is { } document)
             {
-                _inspector.Draw(
-                    document, LegacyJsonSync.RegistrySnapshot, nodeId);
-            }
-            else
-            {
-                EditorGUILayout.HelpBox(
-                    "Select a node to inspect its ports.",
-                    MessageType.Info);
+                if (_inspectedNodeId is { } nodeId)
+                {
+                    _inspector.Draw(
+                        document, LegacyJsonSync.RegistrySnapshot, nodeId);
+                }
+                else
+                {
+                    EditorGUILayout.HelpBox(
+                        "Select a node to inspect its ports.",
+                        MessageType.Info);
+                }
+                EditorGUILayout.Space();
+                DrawWorkflowIO(document);
             }
             EditorGUILayout.EndScrollView();
         }
@@ -1223,7 +1284,9 @@ namespace OpWeave.LegacyEditor
             {
                 throw new ArgumentNullException(nameof(document));
             }
+            PrepareDocumentReplacementHistory(document);
             AdoptDocument(document);
+            ResetWorkflowIOState();
             _sessionPrompts.Clear();
             UpdateDirtyFlag();
             RebuildView();

@@ -164,8 +164,24 @@ namespace OpWeave.LegacyEditor
         /// lane as a one-shot copy — link and sync baseline untouched.
         /// </summary>
         internal static DocumentSyncResult ImportJsonFrom(
-            DocumentSyncSurface surface, string path) =>
-            DocumentSyncWorkflow.ImportJsonFrom(LaneFor(surface), path);
+            DocumentSyncSurface surface, string path)
+        {
+            // The shared workflow's RebuildFromDocument mutation is also
+            // used by sync-driven reloads. Mark only this explicit import
+            // so the legacy window records it as the admitted document
+            // replacement edit of SPEC §H9 仕様 12; reloads remain sync
+            // operations outside the undo contract.
+            var legacyWindow = surface as LegacyWorkflowWindow;
+            legacyWindow?.BeginImportDocumentReplacement();
+            try
+            {
+                return DocumentSyncWorkflow.ImportJsonFrom(LaneFor(surface), path);
+            }
+            finally
+            {
+                legacyWindow?.EndImportDocumentReplacement();
+            }
+        }
 
         /// <summary>
         /// The explicit arbitrary-path export (SPEC §H7 item 3): the

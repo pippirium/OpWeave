@@ -9,6 +9,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using NUnit.Framework;
@@ -174,6 +175,16 @@ namespace OpWeave.LegacyEditor.Tests
             Assert.IsNotNull(
                 method!.GetCustomAttribute<OnOpenAssetAttribute>(),
                 "the hook must carry [OnOpenAsset]");
+            var parameters = method.GetParameters();
+            Assert.AreEqual(2, parameters.Length,
+                "the hook keeps Unity's asset-open callback shape");
+#if UNITY_6000_5_OR_NEWER
+            Assert.AreEqual(typeof(EntityId), parameters[0].ParameterType,
+                "6000.5 removed the int asset-open overload");
+#else
+            Assert.AreEqual(typeof(int), parameters[0].ParameterType,
+                "6000.0 uses the int InstanceID asset-open overload");
+#endif
         }
 
         [Test]
@@ -437,12 +448,20 @@ namespace OpWeave.LegacyEditor.Tests
                 {
                     s_windows.Add(window);
                 }
-                // The unsaved edit the reload must carry.
-                window.RebuildFromDocument(Doc(positions:
-                    new Dictionary<string, LayoutNodePosition>
-                    {
-                        ["start"] = new LayoutNodePosition(55, 0),
-                    }));
+                // The unsaved admitted edit the reload must carry. It is a
+                // real ApplyEdit-funnel edit (not RebuildFromDocument's sync
+                // replacement) so phase 1 also has one in-memory Undo entry
+                // whose safe loss phase 2 can prove.
+                var edit = window.UpsertInputEdit(
+                    null, new WorkflowInput("reloadInput", "core.String", true));
+                if (!edit.Applied)
+                {
+                    return PhaseResult.Fail("the pre-reload input edit did not apply");
+                }
+                if (window.UndoHistoryCount != 1)
+                {
+                    return PhaseResult.Fail("the pre-reload edit was not undoable in memory");
+                }
                 if (!window.hasUnsavedChanges)
                 {
                     return PhaseResult.Fail("the edit was not marked unsaved");
@@ -452,10 +471,29 @@ namespace OpWeave.LegacyEditor.Tests
                 {
                     return PhaseResult.Fail("no baseline revision was recorded");
                 }
+                // A second independently bound document crosses the same
+                // reload unchanged. P07 requires per-window restoration, not
+                // one global document record shared by the first window.
+                var secondStored = LegacyEditorCommands.ToStoredPath(
+                    Path.Combine(Dir, "reload-second.opweave.json"));
+                File.WriteAllBytes(LegacyEditorCommands.FullPathOf(secondStored),
+                    s_utf8.GetBytes(WorkflowSerializer.Write(
+                        Doc(id: "workflow.contract-second"))));
+                var second = LegacyEditorCommands.OpenForPath(secondStored, null);
+                if (second is null || second.BaselineBytesHash.Length == 0)
+                {
+                    return PhaseResult.Fail("the second document window did not open");
+                }
+                if (!s_windows.Contains(second))
+                {
+                    s_windows.Add(second);
+                }
                 Directory.CreateDirectory(Path.GetDirectoryName(ProbeFile)!);
                 File.WriteAllText(ProbeFile,
                     stored + "\n" + baselineHash + "\n" +
-                    window.Document!.Id + "\n" + ArmProbeNonce() + "\n");
+                    window.Document!.Id + "\n" +
+                    secondStored + "\n" + second.BaselineBytesHash + "\n" +
+                    second.Document!.Id + "\n" + ArmProbeNonce() + "\n");
                 Directory.CreateDirectory(MarkerDisk);
                 File.WriteAllText(
                     Path.Combine(MarkerDisk, "ReloadMarker.cs"), MarkerSource);
@@ -488,7 +526,7 @@ namespace OpWeave.LegacyEditor.Tests
                 var boundPath = lines[0];
                 var baseline = lines[1];
                 var documentId = lines[2];
-                if (expectedToken.Length == 0 || lines.Length < 4 ||
+                if (expectedToken.Length == 0 || lines.Length < 7 ||
                     lines[lines.Length - 1] != expectedToken)
                 {
                     return PhaseResult.Fail(
@@ -496,6 +534,9 @@ namespace OpWeave.LegacyEditor.Tests
                         "previous Editor session or an abandoned leg wrote " +
                         ProbeFile + "; refusing to trust it");
                 }
+                var secondPath = lines[3];
+                var secondBaseline = lines[4];
+                var secondDocumentId = lines[5];
                 LegacyWorkflowWindow? restored = null;
                 foreach (var candidate in
                     Resources.FindObjectsOfTypeAll<LegacyWorkflowWindow>())
@@ -521,10 +562,49 @@ namespace OpWeave.LegacyEditor.Tests
                     return PhaseResult.Fail(
                         "the restored window carries a different document");
                 }
-                if (restored.Document.Layout!.Nodes["start"].X != 55)
+                if (!restored.Document.Inputs.Any(input => input.Id == "reloadInput"))
                 {
                     return PhaseResult.Fail(
                         "the unsaved edit must cross the reload");
+                }
+                if (restored.UndoHistoryCount != 0 || restored.RedoHistoryCount != 0 ||
+                    restored.CanUndoDocumentEdit || restored.CanRedoDocumentEdit)
+                {
+                    return PhaseResult.Fail(
+                        "the in-memory Undo/Redo history must be empty after the reload");
+                }
+                if (restored.UndoDocumentEdit() || restored.RedoDocumentEdit())
+                {
+                    return PhaseResult.Fail(
+                        "an empty post-reload history manufactured an undo or redo transition");
+                }
+                if (!restored.Document.Inputs.Any(input => input.Id == "reloadInput"))
+                {
+                    return PhaseResult.Fail(
+                        "empty post-reload Undo/Redo corrupted the preserved current document");
+                }
+                // History may legitimately restart empty after the reload;
+                // prove the next admitted edit starts exactly that fresh
+                // lineage without crossing back into pre-reload state.
+                var postReload = restored.UpsertInputEdit(
+                    null, new WorkflowInput("postReloadInput", "core.Int", false));
+                if (!postReload.Applied)
+                {
+                    return PhaseResult.Fail("the post-reload edit did not apply");
+                }
+                if (restored.UndoHistoryCount != 1 || !restored.UndoDocumentEdit() ||
+                    restored.Document!.Inputs.Any(input => input.Id == "postReloadInput") ||
+                    !restored.Document.Inputs.Any(input => input.Id == "reloadInput"))
+                {
+                    return PhaseResult.Fail(
+                        "the post-reload Undo did not restore the preserved current document");
+                }
+                if (!restored.RedoDocumentEdit() ||
+                    !restored.Document!.Inputs.Any(input => input.Id == "postReloadInput") ||
+                    !restored.Document.Inputs.Any(input => input.Id == "reloadInput"))
+                {
+                    return PhaseResult.Fail(
+                        "the post-reload Redo did not reapply only the fresh lineage");
                 }
                 if (restored.BaselineBytesHash != baseline)
                 {
@@ -536,9 +616,39 @@ namespace OpWeave.LegacyEditor.Tests
                     return PhaseResult.Fail(
                         "the unsaved flag must cross the reload");
                 }
+                LegacyWorkflowWindow? secondRestored = null;
+                foreach (var candidate in
+                    Resources.FindObjectsOfTypeAll<LegacyWorkflowWindow>())
+                {
+                    if (candidate.BoundPath == secondPath)
+                    {
+                        secondRestored = candidate;
+                        break;
+                    }
+                }
+                if (secondRestored?.Document is null)
+                {
+                    return PhaseResult.Fail(
+                        "the second serialized window/document must survive the reload");
+                }
+                if (secondRestored.Document.Id != secondDocumentId ||
+                    secondRestored.BaselineBytesHash != secondBaseline)
+                {
+                    return PhaseResult.Fail(
+                        "the second window restored the wrong document or baseline");
+                }
+                if (secondRestored.hasUnsavedChanges)
+                {
+                    return PhaseResult.Fail(
+                        "the first window's unsaved edit leaked into the second window");
+                }
                 if (!s_windows.Contains(restored))
                 {
                     s_windows.Add(restored);
+                }
+                if (!s_windows.Contains(secondRestored))
+                {
+                    s_windows.Add(secondRestored);
                 }
                 return PhaseResult.Pass();
             }

@@ -82,6 +82,8 @@ namespace OpWeave.LegacyEditor.Tests
             _fixture.Register(new PlannedChangeOperation(), 'c');
             _fixture.Register(new RunnerHostFixture.LabelWaitableOperation(
                 "test.legacy.wait"), 'd');
+            _fixture.Register(new UndoSideEffectOperation(), '0');
+            DestroyUndoSideEffectFixture();
 
             LegacyJsonSync.ClearSyncTestState();
             LegacyEditorCommands.ClearCommandTestState();
@@ -118,6 +120,7 @@ namespace OpWeave.LegacyEditor.Tests
                 }
             }
             _windows.Clear();
+            DestroyUndoSideEffectFixture();
             LegacyJsonSync.ClearSyncTestState();
             LegacyEditorCommands.ClearCommandTestState();
             LegacyLiveValidation.ResetLiveValidationTestState();
@@ -309,6 +312,85 @@ namespace OpWeave.LegacyEditor.Tests
                 "the approved real Run paints the first ask node's StepState after completion");
             Assert.AreEqual("step: Succeeded", window.View!.StepStateTextFor("nAskCode"),
                 "the approved real Run paints the second ask node's StepState after completion");
+        }
+
+        [Test]
+        public void UndoAfterCompletedApprovedRun_LeavesRunStoreAndExecutionStateUntouched()
+        {
+            // T-W5.1-10 boundary proof over the real host fixture: document
+            // Undo is not UnityEditor.Undo, a cancel, an approval mutation or
+            // an Operation compensating action. After an approved Run has
+            // completed, undoing a later document edit restores only the
+            // in-memory document and leaves the journaled Run store,
+            // confirmation count, execution counter and StepState display as
+            // they were.
+            var askDelete = _fixture.Operations
+                .Select(o => o.Implementation)
+                .OfType<AskDeleteOperation>()
+                .Single();
+            var window = OpenWorkflow("undo-after-run.opweave.json",
+                UndoBoundaryWorkflowDoc());
+            window.BuildView();
+            _confirmAnswer = true;
+            Assert.IsNull(GameObject.Find(UndoSideEffectOperation.ObjectName),
+                "the controlled Unity side-effect fixture starts absent");
+
+            var result = window.RunCommand();
+            Assert.IsTrue(result.Ok, Describe(result));
+            var runId = result.RunId!;
+            Assert.AreEqual(1, _confirmCalls,
+                "the fixture Run crosses the human approval path once");
+            Assert.IsTrue(
+                RunnerHostFixture.JournalHas(_fixtureRoot, runId, "approval_granted"),
+                "the approval is journaled before Undo is exercised");
+            RunUntilTerminal(runId);
+            Assert.AreEqual(RunState.Succeeded,
+                _fixture.Host.Coordinator.StateOf(runId));
+            Assert.AreEqual(1, askDelete.ExecuteCalls);
+            Assert.IsNotNull(GameObject.Find(UndoSideEffectOperation.ObjectName),
+                "the completed Operation produced its controlled Unity scene side effect");
+            Assert.AreEqual(StepState.Succeeded,
+                window.ExecutionDisplay.StepStates["nAsk"]);
+            Assert.AreEqual(StepState.Succeeded,
+                window.ExecutionDisplay.StepStates["nSideEffect"]);
+            var documentAfterRun = window.Document!;
+            var workflowPath = LegacyEditorCommands.FullPathOf(
+                StoredPath("undo-after-run.opweave.json"));
+            var workflowBytes = File.ReadAllBytes(workflowPath);
+            var storeBefore = StoreFingerprint(_fixtureRoot);
+
+            var edit = window.SetParameterEdit(
+                "nAsk", "path", new JValue("Assets/Temp/undo-does-not-revert.txt"));
+            Assert.IsTrue(edit.Applied,
+                "the post-Run document edit must apply before Undo");
+            Assert.AreEqual(1, window.UndoHistoryCount);
+            LegacyUndoRedoTests.SendWindowKey(window, KeyCode.Z);
+
+            Assert.AreSame(documentAfterRun, window.Document,
+                "the window shortcut restores the exact immutable document state before the edit");
+            Assert.IsFalse(window.hasUnsavedChanges,
+                "restoring the baseline document is not itself a save or dirtying action");
+            CollectionAssert.AreEqual(workflowBytes, File.ReadAllBytes(workflowPath),
+                "Undo never writes the linked workflow file");
+            CollectionAssert.AreEqual(storeBefore, StoreFingerprint(_fixtureRoot),
+                "Undo must not append cancel/approval/journal records or mutate the Run store");
+            Assert.AreEqual(RunState.Succeeded,
+                _fixture.Host.Coordinator.StateOf(runId),
+                "the completed Run state is unchanged");
+            Assert.AreEqual(1, _confirmCalls,
+                "Undo does not revisit or mutate approval");
+            Assert.AreEqual(1, askDelete.ExecuteCalls,
+                "Undo does not replay or compensate the executed Operation");
+            Assert.IsNotNull(GameObject.Find(UndoSideEffectOperation.ObjectName),
+                "Undo never reverts the completed Operation's Unity scene side effect");
+            Assert.AreEqual(StepState.Succeeded,
+                window.ExecutionDisplay.StepStates["nAsk"],
+                "the retained terminal StepState is execution presentation, not document state");
+            Assert.AreEqual(StepState.Succeeded,
+                window.View!.StepStateFor("nAsk"),
+                "the rebuilt projection keeps the execution display channel");
+            Assert.IsNull(window.ExecutionDisplay.RunId,
+                "the terminal Run stays detached; Undo neither cancels nor resurrects it");
         }
 
         [Test]
@@ -722,6 +804,55 @@ namespace OpWeave.LegacyEditor.Tests
         }
 
         [Test]
+        public void TwoWindows_DelayedAndTerminalEvents_RouteOnlyToOwningRun()
+        {
+            // P07: two document windows share the same §E8 bus but track
+            // different Run ids. A delayed step event and the terminal
+            // event mutate only the owning window; the other document's
+            // projection is untouched and terminal detach does not leak
+            // across windows.
+            var first = OpenWorkflow("route-a.opweave.json",
+                WorkflowDoc("nWaitA", "test.legacy.wait"));
+            var second = OpenWorkflow("route-b.opweave.json",
+                WorkflowDoc("nWaitB", "test.legacy.wait"));
+            first.BuildView();
+            second.BuildView();
+            var events = new CountingRunEvents();
+            first.AttachExecutionDisplay(events, "run_route_a");
+            second.AttachExecutionDisplay(events, "run_route_b");
+
+            events.EmitStep(new StepStateChanged(
+                "run_route_a", 1, "nWaitA", StepState.Waiting, 1));
+            Assert.AreEqual(StepState.Waiting, first.View!.StepStateFor("nWaitA"),
+                "the first window receives its delayed event");
+            Assert.IsNull(second.View!.StepStateFor("nWaitB"),
+                "the first Run's event never reaches the second document");
+
+            events.EmitStep(new StepStateChanged(
+                "run_route_b", 1, "nWaitB", StepState.Running, 1));
+            Assert.AreEqual(StepState.Running, second.View.StepStateFor("nWaitB"),
+                "the second window receives its own delayed event");
+            Assert.AreEqual(StepState.Waiting, first.View.StepStateFor("nWaitA"),
+                "the second Run's event never rewrites the first document");
+
+            events.EmitRun(new RunStateChanged("run_route_a", RunState.Succeeded));
+            Assert.AreEqual(StepState.Waiting, first.View.StepStateFor("nWaitA"),
+                "the terminal event leaves the first Run's final node state visible");
+            Assert.IsNull(first.ExecutionDisplay.RunId,
+                "the terminal event detaches only the completed Run");
+            Assert.AreEqual("run_route_b", second.ExecutionDisplay.RunId,
+                "the second window remains subscribed to its in-flight Run");
+
+            events.EmitStep(new StepStateChanged(
+                "run_route_a", 1, "nWaitA", StepState.Failed, 1));
+            Assert.AreEqual(StepState.Waiting, first.View.StepStateFor("nWaitA"),
+                "a detached Run can no longer mutate the first document");
+            events.EmitRun(new RunStateChanged("run_route_b", RunState.Cancelled));
+            Assert.IsNull(second.ExecutionDisplay.RunId,
+                "the second terminal event detaches its own window independently");
+        }
+
+        [Test]
         public void WindowClose_UnsubscribesExecutionDisplay()
         {
             var window = OpenWorkflow("close-unsubscribe.opweave.json",
@@ -852,6 +983,33 @@ namespace OpWeave.LegacyEditor.Tests
             return WorkflowDocument.Create(data).Value!;
         }
 
+        // One approved ask followed by a controlled scene mutation. The ask
+        // puts real approval evidence in the journal; the second Operation's
+        // GameObject is the tangible Unity side effect Undo must not revert.
+        private static WorkflowDocument UndoBoundaryWorkflowDoc() =>
+            WorkflowDocument.Create(new WorkflowDocumentData
+            {
+                SchemaVersion = "1.0",
+                Id = "workflow.execution.undo",
+                Title = "Undo execution boundary fixture",
+                Nodes = new List<NodeData>
+                {
+                    new NodeData { Id = "start", Operation = "core.start", Version = 1 },
+                    new NodeData { Id = "nAsk", Operation = "test.legacy.ask", Version = 1 },
+                    new NodeData
+                    {
+                        Id = "nSideEffect",
+                        Operation = "test.legacy.undoeffect",
+                        Version = 1,
+                    },
+                },
+                ControlEdges = new List<ControlEdge>
+                {
+                    new ControlEdge("start", "nAsk"),
+                    new ControlEdge("nAsk", "nSideEffect"),
+                },
+            }).Value!;
+
         private static WorkflowDocument TwoAskWorkflowDoc()
         {
             return WorkflowDocument.Create(new WorkflowDocumentData
@@ -933,6 +1091,31 @@ namespace OpWeave.LegacyEditor.Tests
             }
         }
 
+        // A deterministic content fingerprint of every file in the fixture
+        // host root: relative path + SHA-256, ordered by path. Undo/Redo must
+        // produce no journal, approval, lock, residue or debug-log write, so
+        // the whole store is compared rather than a few guessed filenames.
+        private static List<string> StoreFingerprint(string root)
+        {
+            var entries = new List<string>();
+            if (!Directory.Exists(root))
+            {
+                return entries;
+            }
+            foreach (var path in Directory.GetFiles(
+                root, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+            {
+                var bytes = File.ReadAllBytes(path);
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                var hash = BitConverter.ToString(sha.ComputeHash(bytes));
+                var relative = path.Substring(root.Length)
+                    .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Replace(Path.DirectorySeparatorChar, '/');
+                entries.Add(relative + "|" + bytes.Length + "|" + hash);
+            }
+            return entries;
+        }
+
         private int ImmediateCalls(string operationId) =>
             _fixture.Operations
                 .Select(o => o.Implementation)
@@ -972,6 +1155,58 @@ namespace OpWeave.LegacyEditor.Tests
             {
                 ExecuteCalls++;
                 ctx.SetOutput("done", true);
+                return StepResult.Succeeded();
+            }
+
+            public StepResult Poll(StepContext ctx) => throw new NotSupportedException();
+            public ReconcileResult Reconcile(StepContext ctx, JsonValue snapshot) =>
+                throw new NotSupportedException();
+            public void Cancel(StepContext ctx)
+            {
+            }
+        }
+
+        private static void DestroyUndoSideEffectFixture()
+        {
+            var existing = GameObject.Find(UndoSideEffectOperation.ObjectName);
+            if (existing != null)
+            {
+                UnityEngine.Object.DestroyImmediate(existing);
+            }
+        }
+
+        // A real executed Unity side effect under the fixture host: creating
+        // this scene object is deliberately outside the WorkflowDocument, so
+        // the T-W5.1-10 boundary test can prove document Undo leaves it alone.
+        private sealed class UndoSideEffectOperation : IOperation
+        {
+            internal const string ObjectName = "LegacyUndoSideEffectFixture";
+
+            internal UndoSideEffectOperation()
+            {
+                Descriptor = Op.Define("test.legacy.undoeffect", 1)
+                    .Summary("Create a controlled scene object for the undo boundary test.")
+                    .Effects(EffectNames.SceneModify)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build();
+            }
+
+            public OperationDescriptor Descriptor { get; }
+
+            public IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx) =>
+                Array.Empty<Diagnostic>();
+
+            public PreflightResult Preflight(StepContext ctx) =>
+                new PreflightResult(
+                    Array.Empty<Diagnostic>(), Array.Empty<PlannedChange>(),
+                    RunnerHostFixture.Json("{}"));
+
+            public StepResult Execute(StepContext ctx)
+            {
+                if (GameObject.Find(ObjectName) == null)
+                {
+                    _ = new GameObject(ObjectName);
+                }
                 return StepResult.Succeeded();
             }
 
@@ -1135,6 +1370,13 @@ namespace OpWeave.LegacyEditor.Tests
                 add { _stepStateChanged += value; StepSubscriptions++; }
                 remove { _stepStateChanged -= value; StepSubscriptions--; }
             }
+
+
+            internal void EmitStep(StepStateChanged change) =>
+                _stepStateChanged?.Invoke(change);
+
+            internal void EmitRun(RunStateChanged change) =>
+                _runStateChanged?.Invoke(change);
 
 #pragma warning disable CS0067
             public event Action<RunLogEntry>? LogAppended;
