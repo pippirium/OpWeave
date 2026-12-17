@@ -2,12 +2,12 @@
 
 [日本語](README.ja.md)
 
-OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.3**, licensed under [Apache License 2.0](LICENSE).
+OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.4**, licensed under [Apache License 2.0](LICENSE).
 
 ## Windows v1 capabilities
 
 - **Operation catalog** — search built-in and extension operations by type, port compatibility, declared side effects, tags, and origin.
-- **Visual workflow authoring** — on Unity 6000.5 or newer, create and edit `.opweavegraph` assets in the Graph Toolkit editor with separate control-flow and data-flow connections.
+- **Visual workflow authoring** — edit canonical `.opweave.json` workflows in the document-native GraphView editor on both verified Editors; on Unity 6000.5 or newer, the Graph Toolkit lane remains available for `.opweavegraph` assets with separate control-flow and data-flow connections.
 - **Canonical workflow documents** — export the authoritative `.opweave.json` document explicitly with **OpWeave > Save Graph JSON**; a graph asset save does not silently rewrite JSON.
 - **Compilation and validation** — deterministic workflow compilation with typed port checking, declared effects, approval requirements, and stable plan hashes.
 - **Sequential execution** — ordered step execution that waits for each operation's declared completion condition and records results and diagnostics.
@@ -22,10 +22,10 @@ OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets y
 - **Verified Unity Editors:** 6000.0.67f1 and 6000.5.11f1
 - **Package manifest floor:** Unity `6000.0`
 - **Graph Toolkit authoring UI:** Unity 6000.5 or newer; the verified configuration is 6000.5.11f1
-- **Editor lanes:** Unity 6000.0.67f1 uses the legacy editor; Graph Toolkit authoring is verified on Unity 6000.5.11f1.
+- **Editor lanes:** the document-native GraphView workflow editor is verified on both Unity 6000.0.67f1 and 6000.5.11f1; Graph Toolkit authoring is additionally verified on Unity 6000.5.11f1.
 - macOS and Linux are **not supported in v1** (see Known limitations).
 
-The manifest floor is a compile floor, not the verified support target. Do not treat Graph Toolkit GUI functionality as supported on Unity 6000.0.
+The manifest floor is a compile floor, not the verified support target. Do not treat Graph Toolkit GUI functionality as supported on Unity 6000.0; use the document-native GraphView editor there.
 
 ## Installation (Unity Package Manager)
 
@@ -36,7 +36,7 @@ Add the package through a Git URL pinned to the release tag:
 3. Enter:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
    ```
 
 The package declares its dependencies (`com.unity.nuget.newtonsoft-json`, `com.unity.nuget.mono-cecil`) so they resolve automatically from the Unity registry.
@@ -48,6 +48,7 @@ To upgrade, change the tag in the Git URL and reinstall or update the package. R
 Older releases remain available at:
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.0
@@ -55,12 +56,13 @@ https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1
 
 ## Using OpWeave
 
-1. On Unity 6000.5 or newer, use **Assets > Create > OpWeave > Graph** (also available from the Project window's Create menu) to create a `.opweavegraph` asset. Double-click it to open the Graph Toolkit editor.
-2. Search the operation catalog and place operation nodes; connect control-flow edges (execution order) and data ports (typed values). Graph validation reports missing or incompatible connections while you edit.
-3. Save the graph asset when you want to keep the visual graph. Use **OpWeave > Save Graph JSON** from the Assets or Tools menu to write the canonical `.opweave.json` workflow document. Creating, renaming, or saving the graph asset never writes that JSON implicitly.
-4. Validate and run the workflow through the editor integration or Agent API. Execution waits for each operation's declared completion condition and reports per-step results and diagnostics.
-5. Open **Window > OpWeave > Runs** to inspect active and completed runs, diagnostics, and operations waiting for a human approval decision.
-6. If a run or JSON save is interrupted, recovery reconciles the durable journal into a reviewable state. Uncertain states surface as needing review; they are never treated as silent successes.
+1. Open an existing `.opweave.json` workflow or use **Window > OpWeave > Workflow Editor** to open the document-native GraphView editor. This lane is available on both verified Editors.
+2. Search the operation catalog and place operation nodes; connect control-flow edges (execution order) and data ports (typed values). Graph validation reports missing or incompatible connections while you edit. Workflow Inputs, Workflow Outputs, input bindings, node layout, and document-scoped Undo/Redo are supported in the editor.
+3. Save explicitly when you want to write the canonical `.opweave.json` document. The editor does not silently autosave workflow content, and Undo/Redo does not write file bytes implicitly.
+4. On Unity 6000.5 or newer, you can also use **Assets > Create > OpWeave > Graph** to create a `.opweavegraph` asset and edit it in the Graph Toolkit lane. Use **OpWeave > Save Graph JSON** from the Assets or Tools menu to write the canonical `.opweave.json` workflow document. Creating, renaming, or saving the graph asset never writes that JSON implicitly.
+5. Validate and run the workflow through the editor integration or Agent API. Execution waits for each operation's declared completion condition and reports per-step results and diagnostics.
+6. Open **Window > OpWeave > Runs** to inspect active and completed runs, diagnostics, and operations waiting for a human approval decision.
+7. If a run or JSON save is interrupted, recovery reconciles the durable journal into a reviewable state. Uncertain states surface as needing review; they are never treated as silent successes.
 
 ## Standard operations
 
@@ -103,11 +105,23 @@ An operation implementation normally derives from `OperationBase`, declares its 
 | `Editor/Core` | Canonical document model, compiler, execution runtime, registry, recovery, policy |
 | `Editor/Operations` | Built-in operation implementations |
 | `Editor/AgentApi` | Structured agent-facing API |
+| `Editor/LegacyEditor` | Document-native GraphView workflow editor |
 | `Editor/GraphToolkit`, `Editor/Viewer` | Graph Toolkit editor integration and Run Viewer UI |
 | `Editor/Pipeline`, `Editor/UnityAdapter` | Optional command transport and Unity-specific adapters |
 | `Editor/Testing` | Test support (test-only assembly) |
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON schemas, sample workflows, templates (Unity-ignored folders) |
 | `Tests` | Package test assemblies and vendored test-only plugin binaries |
+
+## What changed in 0.1.4
+
+Version 0.1.4 enables the document-native GraphView workflow editor on both exact supported Windows Unity Editors while preserving the existing Graph Toolkit lane on Unity 6000.5.11f1:
+
+- Added persisted node layout positions, multi-document window isolation, Workflow Inputs/Outputs and `inputBindings` editing, and document-scoped Undo/Redo for admitted workflow edits.
+- Preserved the shared save, validation, run-acceptance, approval, Registry, and JSON interoperability contracts; no new public API, Agent approval capability, file format, or implicit autosave was added.
+- Completed the PERSIST-03 detailed design as a design ticket only. Editor-restart recovery for unsaved buffers remains unimplemented and outside v0.1.4.
+- Verified on Windows 11 x64 with Unity 6000.0.67f1 and 6000.5.11f1.
+
+Known limitations and deferred work remain documented in docs/releases/v0.1.4.md.
 
 ## What changed in 0.1.3
 
@@ -150,7 +164,8 @@ No existing public API, operation/type ID, plan hash, journal format, or setting
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| 0.1.3 | Current public release | Safer process-boundary recovery, fail-closed environment verification, dual-Editor acceptance |
+| 0.1.4 | Current public release | Document-native GraphView editor on both verified Editors, workflow I/O editing, persisted node layout, document-scoped Undo/Redo |
+| 0.1.3 | Previous public release | Safer process-boundary recovery, fail-closed environment verification, dual-Editor acceptance |
 | 0.1.2 | Previous public release | Safer JSON save locking, settings-write retry, destroyed-object and deleted-asset corrections, prefab-unpack evidence safety, malformed graph-carrier diagnostics, Unity 6000.0 compatibility verification |
 | 0.1.1 | Previous public release | Project Browser graph creation, runner lock handoff fix, preflight pending-input fixes, stability and acceptance improvements |
 | 0.1.0 | Previous public release | Initial Windows v1 public package transfer |
@@ -169,4 +184,4 @@ OpWeave-authored code and documentation are licensed under the [Apache License, 
 
 ## Provenance
 
-Version `0.1.3` corresponds to the accepted Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; acceptance evidence is identified by the recorded manifest hash). `0.1.3` identifies one immutable product payload; corrections ship under a later version, never by moving an existing tag.
+Version `0.1.4` corresponds to the accepted Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; acceptance evidence is identified by the recorded manifest hash). `0.1.4` identifies one immutable product payload; corrections ship under a later version, never by moving an existing tag.

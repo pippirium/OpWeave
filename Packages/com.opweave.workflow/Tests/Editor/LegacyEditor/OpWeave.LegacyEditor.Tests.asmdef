@@ -24,7 +24,6 @@
     ],
     "autoReferenced": false,
     "defineConstraints": [
-        "!UNITY_6000_5_OR_NEWER",
         "UNITY_INCLUDE_TESTS"
     ],
     "versionDefines": [],

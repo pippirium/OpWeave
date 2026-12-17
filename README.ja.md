@@ -2,12 +2,12 @@
 
 [English](README.md)
 
-OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.3** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
+OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.4** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
 
 ## Windows v1 の機能
 
 - **操作カタログ** — 組み込み・拡張の操作を、型・ポート互換性・宣言された副作用・タグ・提供元で検索。
-- **ビジュアルなワークフロー作成** — Unity 6000.5 以降では、制御フローとデータフローを分離した Graph Toolkit エディタで `.opweavegraph` アセットを作成・編集。
+- **ビジュアルなワークフロー作成** — 両方の検証済みEditorで、document-native GraphViewエディタにより正準 `.opweave.json` ワークフローを編集。Unity 6000.5 以降では、制御フローとデータフローを分離した Graph Toolkit レーンも引き続き利用可能。
 - **正準ワークフロー文書** — **OpWeave > Save Graph JSON** で `.opweave.json` を明示的に書き出し。グラフアセットの保存が JSON を暗黙に書き換えることはありません。
 - **コンパイルと検証** — 型付きポート検査、宣言された副作用、承認要件、安定した planHash を備えた決定的なワークフローコンパイル。
 - **逐次実行** — 各操作が宣言する完了条件を待ちながら順に実行し、結果と診断(Diagnostic)を記録。
@@ -22,10 +22,10 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 - **検証済み Unity Editor:** 6000.0.67f1 および 6000.5.11f1
 - **パッケージマニフェストの下限:** Unity `6000.0`
 - **Graph Toolkit オーサリング UI:** Unity 6000.5 以降。検証済み構成は 6000.5.11f1
-- **Editor レーン:** Unity 6000.0.67f1 は従来型エディタを使用し、Graph Toolkit オーサリングは Unity 6000.5.11f1 で検証済みです。
+- **Editor レーン:** document-native GraphViewワークフローエディタは Unity 6000.0.67f1 と 6000.5.11f1 の両方で検証済み。Graph Toolkit オーサリングは Unity 6000.5.11f1 でも追加で検証済みです。
 - macOS / Linux は **v1 では未サポート**です(既知の制限を参照)。
 
-マニフェストの下限はコンパイル下限であり、検証済みサポート対象ではありません。Unity 6000.0 で Graph Toolkit GUI 機能がサポートされると扱わないでください。
+マニフェストの下限はコンパイル下限であり、検証済みサポート対象ではありません。Unity 6000.0 で Graph Toolkit GUI 機能がサポートされると扱わないでください。6000.0 では document-native GraphViewエディタを使用します。
 
 ## インストール(Unity Package Manager)
 
@@ -36,7 +36,7 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 3. 次を入力:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
    ```
 
 依存パッケージ(`com.unity.nuget.newtonsoft-json`、`com.unity.nuget.mono-cecil`)は Unity レジストリから自動的に解決されます。
@@ -48,6 +48,7 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 前回のリリースも次の URL でインストールできます。
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.0
@@ -55,12 +56,13 @@ https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1
 
 ## 使い方
 
-1. Unity 6000.5 以降では、**Assets > Create > OpWeave > Graph**(Project ウィンドウの Create メニューからも利用可能)で `.opweavegraph` アセットを作成します。ダブルクリックすると Graph Toolkit エディタで開きます。
-2. 操作カタログを検索して操作ノードを配置し、制御フローのエッジ(実行順序)とデータポート(型付きの値)を接続します。不足・不適合な接続は編集中に検証結果として表示されます。
-3. ビジュアルグラフを保持したいときはグラフアセットを保存します。正準の `.opweave.json` ワークフロー文書を書き出すには、Assets または Tools メニューの **OpWeave > Save Graph JSON** を使います。グラフの作成・名前変更・保存が JSON を暗黙に書き込むことはありません。
-4. エディタ統合または Agent API でワークフローを検証・実行します。実行は各操作の完了宣言を待ち、ステップごとの結果と診断を報告します。
-5. **Window > OpWeave > Runs** で、実行中・完了済みの Run、診断、人の承認待ちの操作を確認します。
-6. 実行または JSON 保存が中断された場合、復旧処理は永続ジャーナルをレビュー可能な状態へ整合します。不確かな状態は暗黙の成功ではなく、レビュー待ちとして表面化します。
+1. 既存の `.opweave.json` ワークフローを開くか、**Window > OpWeave > Workflow Editor** で document-native GraphViewエディタを開きます。このレーンは両方の検証済みEditorで利用できます。
+2. 操作カタログを検索して操作ノードを配置し、制御フローのエッジ(実行順序)とデータポート(型付きの値)を接続します。不足・不適合な接続は編集中に検証結果として表示されます。Workflow Inputs、Workflow Outputs、input bindings、ノード配置、document-scoped Undo/Redoを利用できます。
+3. 正準の `.opweave.json` 文書を書き込むときは明示的に保存します。エディタはワークフロー内容を暗黙に自動保存せず、Undo/Redoもファイル内容を暗黙に書き込みません。
+4. Unity 6000.5 以降では、**Assets > Create > OpWeave > Graph** で `.opweavegraph` アセットを作成し、Graph Toolkitレーンで編集することもできます。正準の `.opweave.json` を書き出すには、Assets または Tools メニューの **OpWeave > Save Graph JSON** を使います。グラフの作成・名前変更・保存が JSON を暗黙に書き込むことはありません。
+5. エディタ統合または Agent API でワークフローを検証・実行します。実行は各操作の完了宣言を待ち、ステップごとの結果と診断を報告します。
+6. **Window > OpWeave > Runs** で、実行中・完了済みの Run、診断、人の承認待ちの操作を確認します。
+7. 実行または JSON 保存が中断された場合、復旧処理は永続ジャーナルをレビュー可能な状態へ整合します。不確かな状態は暗黙の成功ではなく、レビュー待ちとして表面化します。
 
 ## 標準 Operation
 
@@ -103,11 +105,23 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 | `Editor/Core` | 正準文書モデル、コンパイラ、実行ランタイム、レジストリ、復旧、ポリシー |
 | `Editor/Operations` | 組み込み操作の実装 |
 | `Editor/AgentApi` | エージェント向け構造化 API |
+| `Editor/LegacyEditor` | Document-native GraphViewワークフローエディタ |
 | `Editor/GraphToolkit`, `Editor/Viewer` | Graph Toolkit エディタ統合と Run Viewer UI |
 | `Editor/Pipeline`, `Editor/UnityAdapter` | オプションのコマンドトランスポートと Unity 固有アダプタ |
 | `Editor/Testing` | テスト支援(テスト専用アセンブリ) |
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON スキーマ、サンプルワークフロー、テンプレート(Unity が無視するフォルダ) |
 | `Tests` | パッケージのテストアセンブリと、テスト専用の同梱プラグイン |
+
+## 0.1.4 の変更
+
+0.1.4 では、両方の検証済み Windows Unity Editor で document-native GraphViewワークフローエディタを利用できるようにし、Unity 6000.5.11f1 の既存 Graph Toolkitレーンも維持しました。
+
+- 永続化されたノード配置、複数ドキュメントのウィンドウ分離、Workflow Inputs/Outputs と `inputBindings` の編集、承認済みワークフロー編集のための document-scoped Undo/Redo を追加しました。
+- 共通の保存、検証、Run受入、承認、Registry、JSON相互運用契約を維持しました。新しい公開API、Agent承認権限、ファイル形式、暗黙の自動保存は追加していません。
+- PERSIST-03 は詳細設計のみ完了です。未保存バッファのEditor再起動復旧は実装されておらず、v0.1.4 の対象外です。
+- Windows 11 x64 と Unity 6000.0.67f1 / 6000.5.11f1 で検証済みです。
+
+既知の制限と延期事項は docs/releases/v0.1.4.md を参照してください。
 
 ## 0.1.3 の変更
 
@@ -150,7 +164,8 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 
 | バージョン | 状態 | 内容 |
 | --- | --- | --- |
-| 0.1.3 | 現在の公開リリース | Editor プロセス境界をまたぐ復旧の安全性、環境検証のフェイルクローズ、2つのEditorでの受入検証 |
+| 0.1.4 | 現在の公開リリース | 両検証Editorでのdocument-native GraphViewエディタ、Workflow I/O編集、永続ノード配置、document-scoped Undo/Redo |
+| 0.1.3 | 旧公開リリース | Editor プロセス境界をまたぐ復旧の安全性、環境検証のフェイルクローズ、2つのEditorでの受入検証 |
 | 0.1.2 | 旧公開リリース | 安全な JSON 保存ロック、設定書き込み再試行、破棄オブジェクト/削除アセット修正、Prefab Unpack 証拠の安全性、不正 graph-carrier 診断、Unity 6000.0 互換性検証 |
 | 0.1.1 | 以前の公開リリース | Project Browser でのグラフ作成、Runner lock 引き継ぎ修正、Preflight 未確定入力修正、安定性・受入改善 |
 | 0.1.0 | 以前の公開リリース | 初回の Windows v1 公開パッケージ移行 |
@@ -169,4 +184,4 @@ OpWeave 自体のコードと文書は [Apache License, Version 2.0](LICENSE)。
 
 ## 出所(Provenance)
 
-バージョン `0.1.3` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、受入済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。受入証跡は記録済みのマニフェストハッシュで識別)。`0.1.3` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。
+バージョン `0.1.4` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、受入済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。受入証跡は記録済みのマニフェストハッシュで識別)。`0.1.4` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。

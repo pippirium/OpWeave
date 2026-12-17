@@ -5,6 +5,7 @@
         "OpWeave.Core",
         "OpWeave.DocumentServices",
         "OpWeave.GraphToolkit",
+        "OpWeave.LegacyEditor",
         "OpWeave.Operations",
         "OpWeave.UnityAdapter",
         "OpWeave.UnityAdapter.Tests",

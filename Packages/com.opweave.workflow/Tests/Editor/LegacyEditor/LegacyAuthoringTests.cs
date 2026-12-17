@@ -21,8 +21,10 @@ using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Search;
+using OpWeave.DocumentServices;
 using UnityEditor;
 using UnityEditor.Experimental.GraphView;
+using UnityEngine;
 using UnityEngine.TestTools;
 
 namespace OpWeave.LegacyEditor.Tests
@@ -252,6 +254,57 @@ namespace OpWeave.LegacyEditor.Tests
             }
         }
 
+        // A compact external-style TypeProvider/Codec fixture: the editor
+        // lane must treat it as Descriptor/type metadata, not as an
+        // operation-specific GUI case.
+        private sealed class PointCodec : IValueCodec
+        {
+            public IReadOnlyList<Diagnostic> Validate(
+                JsonValue value, PortConstraints? constraints)
+            {
+                var token = value.ToToken();
+                if (token is not JObject obj ||
+                    obj["x"] is not { Type: JTokenType.Integer or JTokenType.Float } ||
+                    obj["y"] is not { Type: JTokenType.Integer or JTokenType.Float })
+                {
+                    return new[]
+                    {
+                        ErrorCodes.Create(
+                            ErrorCodes.OW_TYPE_003,
+                            "Value is not a point object with numeric x and y."),
+                    };
+                }
+                return Array.Empty<Diagnostic>();
+            }
+
+            public JsonValue Normalize(JsonValue value) => value;
+        }
+
+        private sealed class PointTypeProvider : ITypeProvider
+        {
+            public IEnumerable<TypeDefinition> GetTypes()
+            {
+                yield return new TypeDefinition(
+                    "acme.Point", TypeKind.Value, 0, Array.Empty<string>(),
+                    null, "external point fixture", new PointCodec());
+            }
+        }
+
+        private static ITypeRegistry TypesWithPoint()
+        {
+            var build = TypeRegistryBuilder.Build(new[]
+            {
+                new TypeProviderCandidate(
+                    CoreTypeProvider.ProviderId,
+                    new CoreTypeProvider(), OperationOrigin.Standard),
+                new TypeProviderCandidate(
+                    "acme", new PointTypeProvider(), OperationOrigin.Custom),
+            });
+            Assert.AreEqual(0, build.Failures.Count,
+                "the external point fixture must build");
+            return build.Registry;
+        }
+
         // ── §H9 仕様 2: StartNode guards ──────────────────────────────
 
         [Test]
@@ -382,6 +435,107 @@ namespace OpWeave.LegacyEditor.Tests
             Assert.AreEqual(-30.0, added.Layout.Nodes["added"].Y);
             // The source document is untouched — edits never mutate.
             Assert.AreEqual(2, doc.Nodes.Count);
+        }
+
+        [Test]
+        public void SetNodePositions_MultiMove_KeepsCanonicalAndLayoutNotes()
+        {
+            var source = Doc(positions: new Dictionary<string, LayoutNodePosition>
+            {
+                ["start"] = new LayoutNodePosition(0, 0),
+                ["work"] = new LayoutNodePosition(200, 0),
+            });
+            var data = WorkflowDocumentSession.ToData(source);
+            data.Layout = new LayoutInfo(
+                data.Layout!.Nodes,
+                new List<LayoutNote> { new LayoutNote("n1", 5, 6, "keep") });
+            source = WorkflowDocument.Create(data).Value!;
+            var canonicalBefore = source.Canonical.CanonicalText;
+            var ownedBefore = WorkflowDocumentFile.GuiOwnedHash(source);
+
+            var result = LegacyDocumentEdits.SetNodePositions(
+                source,
+                new Dictionary<string, LayoutNodePosition>
+                {
+                    ["start"] = new LayoutNodePosition(10, 20),
+                    ["work"] = new LayoutNodePosition(230, 140),
+                    ["ghost"] = new LayoutNodePosition(999, 999),
+                });
+
+            Assert.IsTrue(result.Applied);
+            var after = result.Document!;
+            Assert.AreEqual(10, after.Layout!.Nodes["start"].X);
+            Assert.AreEqual(20, after.Layout.Nodes["start"].Y);
+            Assert.AreEqual(230, after.Layout.Nodes["work"].X);
+            Assert.AreEqual(140, after.Layout.Nodes["work"].Y);
+            Assert.IsFalse(after.Layout.Nodes.ContainsKey("ghost"),
+                "an unknown node id is never materialized into layout.nodes");
+            Assert.AreEqual(1, after.Layout.Notes.Count);
+            Assert.AreEqual("keep", after.Layout.Notes[0].Text,
+                "unrelated layout.notes content rides the edit unchanged");
+            Assert.AreEqual(canonicalBefore, after.Canonical.CanonicalText,
+                "a layout-only edit leaves canonical execution content unchanged");
+            Assert.AreNotEqual(ownedBefore, WorkflowDocumentFile.GuiOwnedHash(after),
+                "the GUI-owned hash does observe the layout change");
+            Assert.AreEqual(200, source.Layout!.Nodes["work"].X,
+                "the immutable source document is unchanged");
+        }
+
+        [Test]
+        public void SetNodePositions_NoEffectiveChange_IsNotAnEdit()
+        {
+            var positioned = Doc(positions: new Dictionary<string, LayoutNodePosition>
+            {
+                ["work"] = new LayoutNodePosition(200, 0),
+            });
+            var same = LegacyDocumentEdits.SetNodePositions(
+                positioned,
+                new Dictionary<string, LayoutNodePosition>
+                {
+                    ["work"] = new LayoutNodePosition(200, 0),
+                });
+            Assert.IsFalse(same.Applied,
+                "the same final position is a no-op, not a document edit");
+
+            var absent = Doc();
+            var absentResult = LegacyDocumentEdits.SetNodePositions(
+                absent,
+                new Dictionary<string, LayoutNodePosition>
+                {
+                    ["work"] = new LayoutNodePosition(0, 0),
+                });
+            Assert.IsFalse(absentResult.Applied,
+                "a node already rendering at the origin does not materialize absent layout");
+            Assert.IsNull(absent.Layout);
+
+            var nullData = WorkflowDocumentSession.ToData(absent);
+            nullData.LayoutPresence = MemberPresence.Null;
+            var explicitNull = WorkflowDocument.Create(nullData).Value!;
+            var nullResult = LegacyDocumentEdits.SetNodePositions(
+                explicitNull,
+                new Dictionary<string, LayoutNodePosition>
+                {
+                    ["work"] = new LayoutNodePosition(0, 0),
+                });
+            Assert.IsFalse(nullResult.Applied);
+            Assert.AreEqual(MemberPresence.Null, explicitNull.LayoutPresence,
+                "the explicit-null distinction survives the refused no-op");
+
+            var emptyData = WorkflowDocumentSession.ToData(absent);
+            emptyData.LayoutPresence = MemberPresence.Present;
+            emptyData.Layout = new LayoutInfo(
+                new Dictionary<string, LayoutNodePosition>(),
+                new List<LayoutNote>());
+            var empty = WorkflowDocument.Create(emptyData).Value!;
+            var emptyResult = LegacyDocumentEdits.SetNodePositions(
+                empty,
+                new Dictionary<string, LayoutNodePosition>
+                {
+                    ["work"] = new LayoutNodePosition(0, 0),
+                });
+            Assert.IsFalse(emptyResult.Applied);
+            Assert.AreEqual(MemberPresence.Present, empty.LayoutPresence,
+                "the explicit-empty distinction survives the refused no-op");
         }
 
         [Test]
@@ -1329,6 +1483,63 @@ namespace OpWeave.LegacyEditor.Tests
             }
         }
 
+        [Test]
+        public void View_MovedElements_CoalesceIntoOneMultiNodeMoveRequest()
+        {
+            var view = new LegacyGraphView();
+            try
+            {
+                view.Rebuild(Doc(positions: new Dictionary<string, LayoutNodePosition>
+                {
+                    ["start"] = new LayoutNodePosition(0, 0),
+                    ["work"] = new LayoutNodePosition(200, 0),
+                }), null);
+                var start = view.ElementFor("start")!;
+                var work = view.ElementFor("work")!;
+                Assert.IsTrue(work.capabilities.HasFlag(Capabilities.Movable),
+                    "the document node element is movable");
+                IReadOnlyDictionary<string, LayoutNodePosition>? requested = null;
+                var calls = 0;
+                view.MoveRequested = positions =>
+                {
+                    requested = positions;
+                    calls++;
+                };
+
+                start.SetPosition(new Rect(10, 20, 0, 0));
+                work.SetPosition(new Rect(220, 100, 0, 0));
+                view.graphViewChanged(new GraphViewChange
+                {
+                    movedElements = new List<GraphElement> { start, work },
+                });
+                work.SetPosition(new Rect(230, 140, 0, 0));
+                view.graphViewChanged(new GraphViewChange
+                {
+                    movedElements = new List<GraphElement> { work },
+                });
+                Assert.AreEqual(0, calls,
+                    "drag notifications are coalesced before the document edit");
+                view.FlushPendingMoves();
+
+                Assert.AreEqual(1, calls,
+                    "one gesture produces exactly one move request");
+                Assert.IsNotNull(requested);
+                Assert.AreEqual(2, requested!.Count);
+                Assert.AreEqual(10, requested["start"].X);
+                Assert.AreEqual(20, requested["start"].Y);
+                Assert.AreEqual(230, requested["work"].X,
+                    "the later drag step supersedes the earlier rectangle");
+                Assert.AreEqual(140, requested["work"].Y);
+                view.FlushPendingMoves();
+                Assert.AreEqual(1, calls,
+                    "the coalesced request is published exactly once");
+            }
+            finally
+            {
+                view.RemoveFromHierarchy();
+            }
+        }
+
         // ── §H9 仕様 3: Descriptor ports and registry-facing state ───
 
         [Test]
@@ -1377,6 +1588,64 @@ namespace OpWeave.LegacyEditor.Tests
             {
                 view.RemoveFromHierarchy();
             }
+        }
+
+        [Test]
+        public void CustomTypeAndCodec_DescriptorPortRenders_AndValidationUsesCodecWithoutNormalizing()
+        {
+            // External/custom extension contract: the Descriptor names a
+            // type supplied with its own Codec. The editor renders the port
+            // generically, validation reaches that Codec, and the stored GUI
+            // token remains exactly the user's JsonValue rather than a
+            // normalized rewrite.
+            var snapshot = SnapshotOf(
+                Op0("core.start", "Start."),
+                Op0("custom.pointed", "External-style custom op.",
+                    In("point", "acme.Point"))) with
+            {
+                Types = TypesWithPoint(),
+            };
+            var doc = Doc(nodes: new List<NodeData>
+            {
+                new NodeData { Id = "start", Operation = "core.start", Version = 1 },
+                new NodeData
+                {
+                    Id = "pointed",
+                    Operation = "custom.pointed",
+                    Version = 1,
+                    Parameters = new Dictionary<string, JToken>
+                    {
+                        ["point"] = JToken.Parse("{\"x\":1,\"y\":\"bad\"}"),
+                    },
+                    ParametersPresence = MemberPresence.Present,
+                },
+            });
+            var view = new LegacyGraphView();
+            try
+            {
+                view.Rebuild(doc, snapshot);
+                Assert.IsNotNull(
+                    FindPort(view, "pointed", Direction.Input,
+                        LegacyGraphView.PortKind.Data, "point"),
+                    "the custom Descriptor's custom-typed input renders generically");
+            }
+            finally
+            {
+                view.RemoveFromHierarchy();
+            }
+
+            var diagnostics = Compile(doc, snapshot);
+            CollectionAssert.Contains(
+                CodesFor(diagnostics, "pointed"), "OW-TYPE-003",
+                "the custom Codec's validation diagnostic reaches the node");
+            Assert.AreEqual(
+                JTokenType.String,
+                doc.Nodes[1].Parameters["point"].ToToken()["y"]!.Type,
+                "the invalid member stays exactly as authored");
+            Assert.AreEqual(
+                "{\"x\":1,\"y\":\"bad\"}",
+                doc.Nodes[1].Parameters["point"].CanonicalText,
+                "validation never normalizes or rewrites the document token");
         }
 
         [UnityTest]

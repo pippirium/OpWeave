@@ -99,6 +99,15 @@ namespace OpWeave.LegacyEditor
         internal Action<Port, Port, LegacyEdgeRef?>? ConnectRequested;
 
         /// <summary>
+        /// An existing document edge's endpoint re-drag ended without a
+        /// compatible document connection — dropped on empty canvas or on
+        /// a port the §H9 pairing filter rejects. The window uses this to
+        /// restore the provisional delete; a new-edge drag has no document
+        /// edge reference and never reaches this callback.
+        /// </summary>
+        internal Action<LegacyEdgeRef>? ConnectCancelled;
+
+        /// <summary>
         /// A delete gesture over the current selection: the window
         /// translates the selected node elements and edge elements into
         /// document removals.
@@ -117,6 +126,20 @@ namespace OpWeave.LegacyEditor
         /// the node id, or null when the selection moved off nodes.
         /// </summary>
         internal Action<string?>? NodeSelectionChanged;
+
+        /// <summary>
+        /// One completed node-move gesture: the stable node id and final
+        /// content position of every moved document node. Several drag
+        /// notifications coalesce into this single callback so the window
+        /// can write one document edit — the unit T-W5.1-10's Undo/Redo
+        /// consumes.
+        /// </summary>
+        internal Action<IReadOnlyDictionary<string, LayoutNodePosition>>? MoveRequested;
+
+        private readonly Dictionary<string, LayoutNodePosition> _pendingMoves =
+            new Dictionary<string, LayoutNodePosition>(StringComparer.Ordinal);
+        private bool _moveFlushQueued;
+        private bool _rebuilding;
 
         private readonly Dictionary<string, LegacyGraphNode> _nodes =
             new Dictionary<string, LegacyGraphNode>(StringComparer.Ordinal);
@@ -188,7 +211,11 @@ namespace OpWeave.LegacyEditor
             // clear: DeleteElements reports elementsToRemove through
             // graphViewChanged and the gesture funnel would read its own
             // projection refresh as a user delete (T-W5.1-03 gv-2: the
-            // view is disposable state; the document is not).
+            // view is disposable state; the document is not). The same
+            // guard suppresses any position notifications SetPosition
+            // raises while layout.nodes is reapplied: projection refresh
+            // is never a move gesture and must never dirty the document.
+            _rebuilding = true;
             foreach (var element in graphElements.ToList())
             {
                 RemoveElement(element);
@@ -364,6 +391,7 @@ namespace OpWeave.LegacyEditor
                     AddElement(sticky);
                 }
             }
+            _rebuilding = false;
             return issues;
         }
 
@@ -497,6 +525,10 @@ namespace OpWeave.LegacyEditor
                 ConnectRequested?.Invoke(
                     output, input, edge.userData as LegacyEdgeRef);
             }
+            else if (edge.userData is LegacyEdgeRef cancelled)
+            {
+                ConnectCancelled?.Invoke(cancelled);
+            }
         }
 
         /// <summary>
@@ -509,6 +541,14 @@ namespace OpWeave.LegacyEditor
             // open the add-Operation picker as a side effect (§H9 仕様 11).
             if (edge is LegacyBoundaryEdge)
             {
+                return;
+            }
+            // Re-dragging an existing document edge onto empty canvas is a
+            // cancelled re-route, not the new-connection add-Operation
+            // gesture: the provisional document delete must be restored.
+            if (edge.userData is LegacyEdgeRef cancelled)
+            {
+                ConnectCancelled?.Invoke(cancelled);
                 return;
             }
             // EdgeDragHelper passes the pointer event's world/panel
@@ -601,6 +641,10 @@ namespace OpWeave.LegacyEditor
                 // though no document edit rebuilt it (§H9 構成 2/仕様 11).
                 change.elementsToRemove = tagged;
             }
+            if (change.movedElements is { } movedElements)
+            {
+                CollectMovedElements(movedElements);
+            }
             if (change.edgesToCreate is { } edgesToCreate)
             {
                 // The endpoint re-drag's drop arrives here, not at
@@ -625,6 +669,78 @@ namespace OpWeave.LegacyEditor
                 change.edgesToCreate = new List<Edge>();
             }
             return change;
+        }
+
+        // GraphView reports every drag step as already-moved elements.
+        // Keep only the latest rectangle per stable node id; the gesture-end
+        // mouse event publishes the coalesced set as one document edit.
+        private void CollectMovedElements(IEnumerable<GraphElement> movedElements)
+        {
+            if (_rebuilding)
+            {
+                return;
+            }
+            foreach (var element in movedElements)
+            {
+                if (element is not LegacyGraphNode node)
+                {
+                    continue;
+                }
+                // Node.SetPosition writes style.left/top. GetPosition reads
+                // resolvedStyle/layout, which is still unresolved in a
+                // batch EditMode domain and may lag the gesture even in a
+                // live one; the style values are the exact content position
+                // the move just wrote (T-W5.1-03 gv-4).
+                var position = new Vector2(
+                    node.style.left.value.value,
+                    node.style.top.value.value);
+                if (float.IsNaN(position.x) || float.IsNaN(position.y))
+                {
+                    position = node.GetPosition().position;
+                }
+                if (float.IsNaN(position.x) || float.IsNaN(position.y))
+                {
+                    continue;
+                }
+                _pendingMoves[node.NodeId] =
+                    new LayoutNodePosition(position.x, position.y);
+            }
+            if (_pendingMoves.Count != 0)
+            {
+                // SelectionDragger emits movedElements inside its mouse-up
+                // handler. Never rebuild synchronously inside that UI event;
+                // the zero-delay flush runs after its propagation completes.
+                QueueMoveFlushAfterEvent();
+            }
+        }
+
+        private void QueueMoveFlushAfterEvent()
+        {
+            if (_moveFlushQueued || _pendingMoves.Count == 0)
+            {
+                return;
+            }
+            _moveFlushQueued = true;
+            schedule.Execute(() =>
+            {
+                _moveFlushQueued = false;
+                FlushPendingMoves();
+            }).StartingIn(0);
+        }
+
+        // Test-facing as well as the gesture flush: publishes the coalesced
+        // final positions exactly once. An empty set is silence — clicking a
+        // node without moving it is not a document edit.
+        internal void FlushPendingMoves()
+        {
+            if (_pendingMoves.Count == 0)
+            {
+                return;
+            }
+            var positions = new Dictionary<string, LayoutNodePosition>(
+                _pendingMoves, StringComparer.Ordinal);
+            _pendingMoves.Clear();
+            MoveRequested?.Invoke(positions);
         }
 
         // Whether an element names document content the delete funnel can
@@ -744,9 +860,9 @@ namespace OpWeave.LegacyEditor
 
         /// <summary>
         /// One document node's element: descriptor-declared ports plus
-        /// whatever ports the document's edges imply. Nodes are
-        /// selectable and deletable; not movable — the document's
-        /// layout.nodes is the position source of truth (§H9 構成 2).
+        /// whatever ports the document's edges imply. Nodes are movable,
+        /// selectable and deletable; the move gesture is coalesced by the
+        /// owning view into one layout.nodes document edit (§H9 構成 2).
         /// </summary>
         internal sealed class LegacyGraphNode : Node
         {
@@ -775,7 +891,8 @@ namespace OpWeave.LegacyEditor
                     (model.Id.Length != 0 ? model.Id : "(unnamed node)");
                 tooltip = model.Operation + " v" + model.Version;
                 userData = model.Id;
-                capabilities = Capabilities.Selectable | Capabilities.Deletable;
+                capabilities = Capabilities.Selectable |
+                    Capabilities.Deletable | Capabilities.Movable;
                 ControlInput = owner.MakePort(
                     ControlInputPortName, Direction.Input,
                     ControlPortColor, new PortTag(PortKind.Control, false));

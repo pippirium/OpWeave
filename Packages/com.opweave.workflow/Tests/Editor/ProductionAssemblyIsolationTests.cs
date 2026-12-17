@@ -92,20 +92,15 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(inspected.Count, Is.GreaterThanOrEqualTo(RequiredProductionAssemblies.Length));
         }
 
-        // T-W5.1-04: the legacy editor assembly exists only where it can
-        // run — compiled on Unity older than 6000.5, absent on 6000.5+
-        // (SPEC §0.5, §H9 構成 1).
+        // T-W5.1-07: the dual-host legacy editor assembly must compile on
+        // both exact supported Editors while remaining internal-only and free
+        // of Graph Toolkit/test-support references (SPEC §0.5, §H9).
         [Test]
-        public void LegacyEditorAssembly_IsLoadedBelow6000_5_AndAbsentAbove()
+        public void LegacyEditorAssembly_IsLoadedOnBothSupportedEditors()
         {
             var assembly = AssemblyReferenceInspector.FindAssembly("OpWeave.LegacyEditor");
-#if UNITY_6000_5_OR_NEWER
-            Assert.That(assembly, Is.Null,
-                "OpWeave.LegacyEditor must not compile on Unity 6000.5 or newer");
-#else
             Assert.That(assembly, Is.Not.Null,
-                "OpWeave.LegacyEditor must be compiled on Unity older than 6000.5");
-#endif
+                "OpWeave.LegacyEditor must compile on both exact supported Editors");
         }
 
         [Test]
