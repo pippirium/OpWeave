@@ -17,7 +17,8 @@
 - The graph editors cannot pass values for workflow inputs, so they cannot start a workflow with a required input that has no default.
 - Dry Run refuses most steps that create, copy or move an asset into a folder that an earlier step of the same workflow creates (OW-UNITY-005), although a Run can complete.
 - The Graph Toolkit editor uses internal members of Unity's Graph Toolkit. This was confirmed only on Unity 6000.5.11f1.
-- After startup, the Operation list can stay unavailable while nobody uses the Editor. Validation and Runs are refused until it is ready. In the release tests it became ready when an OpWeave window was opened.
+- After startup, the Operation list can stay unavailable. This was seen when Unity stayed in the background after startup. Validation and Runs are refused until the list is ready. Opening an OpWeave window helped in some test runs and not in others.
+- Opening a `.opweave.json` file from the Project window can open the script editor of Unity instead of the OpWeave editor. Use `Open...` in `Window > OpWeave > Workflow Editor`.
 - Unsaved edits are not recovered after an Editor restart. They are kept during a domain reload in the same session.
 - Support covers only Windows 11 x64 with Unity Editor 6000.0.67f1 and 6000.5.11f1. Graph Toolkit assets are not claimed portable across Editor versions.
 

@@ -197,7 +197,8 @@ OpWeave-authored code and documentation are licensed under the [Apache License, 
 - **Windows-only.** macOS/Linux support is deferred past v1; running elsewhere is unsupported.
 - **Editor-time only.** Runtime/players and in-game visual scripting are out of scope.
 - **Sequential v1 execution.** Branching, loops, parallel execution, and reusable blueprint execution are outside the v1 execution contract. A workflow can call another workflow, but a called workflow cannot call a further one.
-- **Operation list after startup.** The list can stay unavailable while nobody uses the Editor. Until it is ready, validation and Runs are refused. In the release tests it became ready when an OpWeave window was opened.
+- **Operation list after startup.** The list can stay unavailable. This was seen when Unity stayed in the background after startup. Until it is ready, validation and Runs are refused. Opening an OpWeave window helped in some test runs and not in others.
+- **Opening from the Project window.** A `.opweave.json` file can open in the script editor of Unity instead of the OpWeave editor. Use `Open...` in **Window > OpWeave > Workflow Editor**.
 - **Human approval boundary.** Operations that require approval stop for a person; an agent cannot approve its own approval-requiring work.
 - Initial scope targets Unity Editor editing operations; unrestricted execution of arbitrary C# is outside the v1 contract.
 
