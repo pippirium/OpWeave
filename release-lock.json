@@ -6,15 +6,15 @@
   "version": "0.1.5",
   "intended_git_tag": "v0.1.5",
   "source_repository": "pippirium/OpWeave-dev",
-  "source_commit": "56a55132b72f016bb8800e5389e62dfa5e2e5411",
-  "source_commit_note": "The frozen v0.1.5 candidate, on which the release tests ran. It already contains the version bump. Later commits of the release PR change documents, planning files and this file only. After the tag, this field and canonical_release_tree get the canonical merge commit and tree. A field that says \"pending\" does not exist yet.",
+  "source_commit": "7d0be8324f65147a4c47c72151748dada65e97d2",
+  "source_commit_note": "Canonical v0.1.5 merge commit, which the development tag v0.1.5 names. The release tests ran on the frozen candidate in verified_release_candidate_commit. Packages, TestProject, dotnet and scripts are identical in both commits; the later commits changed documents, planning files and this file only.",
   "source_package_manifest_blob_sha": "ae20f980b8433ad1ad5aa2172fe9abdbf0427c1d",
   "verified_release_candidate_commit": "56a55132b72f016bb8800e5389e62dfa5e2e5411",
   "verified_release_candidate_tree": "3cd2a6cecf9626f3722c1406045d87eb4aed5340",
-  "verification_head_commit": "pending",
-  "verification_head_tree": "pending",
-  "integration_merge_commit": "pending",
-  "integration_merge_tree": "pending",
+  "verification_head_commit": "8d1a952e3ed1db9b5ee5c259020e34d508dde605",
+  "verification_head_tree": "44a1b32bba9e43d20904a6b980e8ea753c39c84f",
+  "integration_merge_commit": "7d0be8324f65147a4c47c72151748dada65e97d2",
+  "integration_merge_tree": "44a1b32bba9e43d20904a6b980e8ea753c39c84f",
   "integration_package_subtree_before_version_bump": "999e585863fcd5fae1364b693dd5c2eaf46906e3",
   "target_platform": "Windows 11 x64",
   "verified_unity_editor": "6000.5.11f1",
@@ -33,8 +33,8 @@
       "status": "supported"
     }
   ],
-  "release_evidence": "docs/releases/v0.1.5.md (results of the release tests on the frozen candidate, and the checks that were not run); owner publication approval, tag, public release and post-public verification are pending",
-  "release_acceptance_record_sha256": "pending",
+  "release_evidence": "docs/releases/v0.1.5.md (results of the release tests on the frozen candidate, and the checks that were not run); owner publication approval obtained on 2026-12-25; the state of the publication is in the same record",
+  "release_acceptance_record_sha256": "144fa3691b1062e64c38d92e1c8601c7cba5cb8d0ba7e1d9d20e62a8907e2b3c",
   "completion_audit": "docs/releases/v0.1.5.md",
   "public_repository": "pippirium/OpWeave",
   "license": "Apache-2.0",
@@ -43,5 +43,5 @@
   "license_change_class": "unchanged_from_v0.1.4",
   "strict_final_evidence_manifest_sha256": "not produced for v0.1.5; the reason is in docs/releases/v0.1.5.md",
   "final_package_archive_sha256": "43507c05218aa5222f1d3dde653843186cf0a39d95f425ad2d57ade85a273717",
-  "canonical_release_tree": "pending"
+  "canonical_release_tree": "44a1b32bba9e43d20904a6b980e8ea753c39c84f"
 }

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 - unreleased
+## 0.1.5 - 2026-12-25
 
 - Added `core.subworkflow`, the 37th standard Operation: one node calls another saved workflow of the project. The inputs and outputs of the child become typed ports, and its steps run as part of the parent Run with the same permission, approval, Dry Run, cancellation and recovery rules.
 - Both graph editors show and connect the ports of the child. Values and connections of a port that no longer exists are kept and marked.
