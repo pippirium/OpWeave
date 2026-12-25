@@ -18,6 +18,7 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using OpWeave.Core;
 using OpWeave.Core.Model;
+using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Runtime;
@@ -622,6 +623,7 @@ namespace OpWeave.LegacyEditor
             UpdateDirtyFlag();
             UpdateTitle();
             RebuildView();
+            ArmLiveValidation();
         }
 
         // A save the sync durably applied — written, explicitly
@@ -726,10 +728,15 @@ namespace OpWeave.LegacyEditor
             {
                 return;
             }
-            var document = Document;
-            var issues = document is null
-                ? (IReadOnlyList<string>)Array.Empty<string>()
-                : _view.Rebuild(document, LegacyJsonSync.RegistrySnapshot);
+            IReadOnlyList<string> issues = Array.Empty<string>();
+            if (Document is { } document)
+            {
+                // The only place that reads the saved child workflows (SPEC §D9
+                // item 13). The inspector draws the ports the view shows.
+                var snapshot = LegacyJsonSync.RegistrySnapshot;
+                issues = _view.Rebuild(
+                    document, snapshot, ChildPorts.Resolve(document, snapshot));
+            }
             _projectionIssues = issues;
             if (_issues is not null)
             {
@@ -1093,6 +1100,13 @@ namespace OpWeave.LegacyEditor
         /// <summary>The node id the inspector shows (test-facing).</summary>
         internal string? InspectedNodeId => _inspectedNodeId;
 
+        /// <summary>The input ports the inspector has a row for: those the view shows on the node.</summary>
+        internal (IReadOnlyList<PortDescriptor>? Declared, IReadOnlyList<string> Undeclared)
+            InspectedPorts =>
+            _inspectedNodeId is { } nodeId && _view?.ElementFor(nodeId) is { } element
+                ? LegacyInspector.PortsOf(element.Model, element.Descriptor)
+                : (null, Array.Empty<string>());
+
         // The right-hand inspector pane (§H9 仕様 5): the inspector
         // draws the selected node's port rows; nothing selected shows a
         // hint. IMGUI is the pane's mechanism — GraphView projections
@@ -1105,7 +1119,8 @@ namespace OpWeave.LegacyEditor
                 if (_inspectedNodeId is { } nodeId)
                 {
                     _inspector.Draw(
-                        document, LegacyJsonSync.RegistrySnapshot, nodeId);
+                        document, LegacyJsonSync.RegistrySnapshot,
+                        InspectedPorts, nodeId);
                 }
                 else
                 {

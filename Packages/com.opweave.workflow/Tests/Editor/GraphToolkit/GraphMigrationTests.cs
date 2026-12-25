@@ -2390,7 +2390,7 @@ namespace OpWeave.UnityAdapter.Tests
             return null;
         }
 
-        private static bool WindowBackedUndoBound(
+        internal static bool WindowBackedUndoBound(
             OpWeaveGraph graph,
             EditorWindow window,
             out string detail)
@@ -2461,7 +2461,7 @@ namespace OpWeave.UnityAdapter.Tests
 
         private static string BitsText(uint bits) => "0x" + bits.ToString("x8");
 
-        private static void RequireGraphicsDevice(string reason)
+        internal static void RequireGraphicsDevice(string reason)
         {
             if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
             {
@@ -2469,9 +2469,9 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
-        private static EditorWindow OpenGraphWindowForCurrentAsset()
+        internal static EditorWindow OpenGraphWindowForCurrentAsset(string path = TempPath)
         {
-            var main = AssetDatabase.LoadMainAssetAtPath(TempPath);
+            var main = AssetDatabase.LoadMainAssetAtPath(path);
             Assert.IsNotNull(main, "the graph asset must exist before it can be opened");
             var before = Resources.FindObjectsOfTypeAll<EditorWindow>()
                 .Where(w => w.GetType().Namespace is not null &&

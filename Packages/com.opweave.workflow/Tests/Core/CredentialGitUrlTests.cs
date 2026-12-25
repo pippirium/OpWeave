@@ -173,29 +173,24 @@ namespace OpWeave.Core.Tests
         private static ValidationReport Compile(
             WorkflowDocumentData data,
             RegistrySnapshot? snapshot = null,
-            JsonValue? inputs = null,
-            ActorKind actor = ActorKind.Agent) =>
+            JsonValue? inputs = null) =>
             new WorkflowCompiler(
                     snapshot ?? Snapshot(StartDescriptor(), PackageAddDescriptor()),
                     StaticFactory,
                     new NoTypeProbe(),
                     new PlanProvenanceFixtures.Stub())
                 .Validate(new ValidationRequest(
-                    MustCreate(data), inputs, ValidationMode.Static, actor));
+                    MustCreate(data), inputs, ValidationMode.Static, ActorKind.Agent));
 
         private static ValidationReport CompileWithAddId(
-            string packageId,
-            RegistrySnapshot? snapshot = null,
-            JsonValue? inputs = null) =>
+            string packageId) =>
             Compile(
                 LinearData(
                     Node("start", "core.start"),
                     Node("add", "unity.package.add", parameters: new Dictionary<string, JToken>
                     {
                         ["id"] = JToken.Parse("\"" + packageId + "\""),
-                    })),
-                snapshot,
-                inputs);
+                    })));
 
         private static Diagnostic[] Errors(ValidationReport report, string code) =>
             report.Errors.Where(d => d.Code == code).ToArray();

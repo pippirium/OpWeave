@@ -162,6 +162,11 @@ namespace OpWeave.Core.Tests
             /// </summary>
             internal int MonotonicAdvancePerReadMs;
 
+            /// <summary>The static input types of the step context built last
+            /// (SPEC §0.6 SG-06).</summary>
+            internal IReadOnlyDictionary<string, string> InputTypes =
+                new Dictionary<string, string>();
+
             // The Loop binds its operation snapshot at construction — lazily,
             // after the fixture's Operations are registered (a Reload-style
             // rebuild resolves from the registry then in force).
@@ -182,6 +187,13 @@ namespace OpWeave.Core.Tests
                 {
                     Released.Add(resource);
                     return Result<Unit>.Success(Unit.Value);
+                },
+                stepContextFactory: request =>
+                {
+                    InputTypes = request.InputTypes;
+                    return new JsonStepContext(
+                        request.Inputs, request.Changes, request.Log, request.ResumeToken,
+                        resources: request.Resources);
                 });
 
             private RunRecoveryEngine? _engine;
@@ -392,6 +404,93 @@ namespace OpWeave.Core.Tests
                 ctx.SetOutput("done", true);
                 return StepResult.Succeeded();
             }
+        }
+
+        /// <summary>A Waitable that reads its input in Execute and in the one
+        /// Poll that completes it — the workflow-input-default resume
+        /// fixture.</summary>
+        private sealed class InputWaitOperation : OpBase
+        {
+            private readonly List<string> _seen;
+
+            internal InputWaitOperation(string id, List<string> seen)
+            {
+                _seen = seen;
+                Descriptor = Op.Define(id, 1)
+                    .Summary("Waits, reading its input on every call.")
+                    .Input("name", "core.String", required: true)
+                    .Output("done", "core.Bool")
+                    .Effects(EffectNames.Read)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build()
+                    with { ExecutionMode = ExecutionMode.Waitable };
+            }
+
+            public override OperationDescriptor Descriptor { get; }
+
+            public override StepResult Execute(StepContext ctx)
+            {
+                _seen.Add("execute:" + ctx.Get<string>("name"));
+                return StepResult.Waiting(Json("\"t0\""), "waiting", 10);
+            }
+
+            public override StepResult Poll(StepContext ctx)
+            {
+                _seen.Add("poll:" + ctx.Get<string>("name"));
+                ctx.SetOutput("done", true);
+                return StepResult.Succeeded();
+            }
+        }
+
+        /// <summary>A Waitable that notes the static type and the value of
+        /// every input port on each call. Its port types are wider than the
+        /// workflow inputs bound to them.</summary>
+        private sealed class BoundInputsOperation : OpBase
+        {
+            private readonly Fixture _fixture;
+
+            internal BoundInputsOperation(Fixture fixture)
+            {
+                _fixture = fixture;
+                Descriptor = Op.Define("test.rs.bound", 1)
+                    .Summary("Notes its input ports on every call.")
+                    .Input("given", "core.String", required: true)
+                    .Input("fallback", "core.Float", required: true)
+                    .Input("omitted", "core.String", required: false)
+                    .Input("target", "unity.ObjectRef", required: true)
+                    .Input("payload", "core.Json", required: true)
+                    .Output("done", "core.Bool")
+                    .Effects(EffectNames.Read)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build()
+                    with { ExecutionMode = ExecutionMode.Waitable };
+            }
+
+            public override OperationDescriptor Descriptor { get; }
+
+            public override StepResult Execute(StepContext ctx)
+            {
+                Note("execute", ctx);
+                return StepResult.Waiting(Json("\"t0\""), "waiting", 10);
+            }
+
+            public override StepResult Poll(StepContext ctx)
+            {
+                Note("poll", ctx);
+                ctx.SetOutput("done", true);
+                return StepResult.Succeeded();
+            }
+
+            public override void Cancel(StepContext ctx) => Note("cancel", ctx);
+
+            private void Note(string call, StepContext ctx) =>
+                _fixture.Events.Add(string.Join("\n  ", Descriptor.Inputs.Select(port =>
+                    port.Name + ": " +
+                    (_fixture.InputTypes.TryGetValue(port.Name, out var type) ? type : "no type") +
+                    " = " +
+                    (ctx.IsPresent(port.Name)
+                        ? ctx.Get<JsonValue>(port.Name).CanonicalText
+                        : "missing")).Prepend(call)));
         }
 
         /// <summary>A Waitable that never completes on its own — the
@@ -609,10 +708,12 @@ namespace OpWeave.Core.Tests
             PlanOutput[]? outputs = null,
             JsonValue? inputs = null,
             ApprovalRequirement[]? approvals = null,
-            JObject? environment = null)
+            JObject? environment = null,
+            JArray? declaredInputs = null)
         {
             var stepList = new List<PlanStep>(steps);
             var inputsValue = inputs ?? Json("{}");
+            declaredInputs ??= new JArray();
             var approvalList = approvals ?? Array.Empty<ApprovalRequirement>();
             var hashInput = JsonValue.From(new JObject
             {
@@ -620,11 +721,12 @@ namespace OpWeave.Core.Tests
                 ["resolvedWorkflow"] = new JObject
                 {
                     ["id"] = WorkflowId,
-                    ["inputs"] = new JArray(),
+                    ["inputs"] = declaredInputs,
                     ["outputs"] = new JArray(),
                 },
                 ["executionInputs"] = PlanHashInputParts.ExecutionInputs(
-                    Array.Empty<string>(), inputsValue.ToToken()),
+                    declaredInputs.Select(input => (string)input["id"]!).ToArray(),
+                    inputsValue.ToToken()),
                 ["steps"] = PlanHashInputParts.Steps(stepList),
                 ["transitions"] = PlanHashInputParts.Transitions(stepList),
                 ["retry"] = PlanHashInputParts.Retry(stepList),
@@ -666,10 +768,12 @@ namespace OpWeave.Core.Tests
             return created.Value!;
         }
 
-        private static string AcceptRun(Fixture fixture, CompiledPlan plan)
+        private static string AcceptRun(
+            Fixture fixture, CompiledPlan plan, WorkflowDocument? document = null)
         {
             var accepted = fixture.Coordinator.Accept(
-                plan, Doc("n1", "n2", "n3"), ActorKind.Agent, new AcceptOptions(null, false));
+                plan, document ?? Doc("n1", "n2", "n3"), ActorKind.Agent,
+                new AcceptOptions(null, false));
             Assert.IsTrue(accepted.Ok, "acceptance failed");
             return accepted.Value!.RunId;
         }
@@ -953,6 +1057,204 @@ namespace OpWeave.Core.Tests
             // the token (never the dropped step state).
             Assert.GreaterOrEqual(seen.Count, 1);
             Assert.AreEqual("{\"tick\":0}", seen[0]!.CanonicalText);
+        }
+
+        // SPEC §A6 / §E5: a step bound to an omitted workflow input reads the
+        // same declared default before the reload and after it — the resumed
+        // Poll gets it from the stored plan.json, not from session state.
+        [Test]
+        public void ResumeWaitingStepReadsTheSameWorkflowInputDefault()
+        {
+            var seen = new List<string>();
+            var live = NewFixture();
+            live.Register(() => new InputWaitOperation("test.rs.input", seen), 'd');
+            var steps = new[]
+            {
+                new PlanStep(
+                    0, "n1", "test.rs.input", 1, new string('d', 64), new string('e', 64),
+                    new Dictionary<string, InputSource> { ["name"] = new FromInput("who") },
+                    new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    new Dictionary<string, int> { ["next"] = -1 },
+                    Array.Empty<string>(),
+                    600, new RetryPolicy(), Idempotency.Idempotent),
+            };
+            var declared = new JArray
+            {
+                new JObject
+                {
+                    ["default"] = "default-name",
+                    ["id"] = "who",
+                    ["required"] = true,
+                    ["type"] = "core.String",
+                },
+            };
+            var runId = AcceptRun(live, Plan(steps, declaredInputs: declared));
+            Ticks(live, 1);
+            Assert.AreEqual(StepState.Waiting, Load(runId).Steps[0].State);
+            live.Coordinator.Dispose();
+
+            var fresh = NewFixture(Session2);
+            fresh.Register(() => new InputWaitOperation("test.rs.input", seen), 'd');
+            var resumed = fresh.Loop.Resume(runId);
+            Assert.IsTrue(resumed.Ok);
+            Assert.AreEqual(RunState.Running, resumed.Value!.State);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 3);
+
+            Assert.AreEqual(RunState.Succeeded, Load(runId).State);
+            Assert.That(seen, Is.EqualTo(new[]
+            {
+                "execute:default-name", "poll:default-name",
+            }));
+        }
+
+        // ── SPEC §0.6 SG-06: workflow-input types outlive the session ────
+
+        private const string LiveRoot =
+            "{\"handle\":-99,\"kind\":\"gameObject\",\"path\":\"/Root\"}";
+        private const string StaleRoot = "{\"kind\":\"gameObject\",\"path\":\"/Root\"}";
+
+        // The second step reads an execution input, a declared default, an
+        // optional input nobody supplied, a Ref with a session key and the same
+        // Ref as opaque JSON.
+        private static string AcceptBoundInputsRun(
+            Fixture fixture, params ApprovalRequirement[] approvals)
+        {
+            var document = WorkflowDocument.Create(new WorkflowDocumentData
+            {
+                SchemaVersion = "1.0",
+                Id = WorkflowId,
+                Nodes = new List<NodeData>
+                {
+                    new NodeData { Id = "n1", Operation = "test.rs.m1", Version = 1 },
+                    new NodeData { Id = "n2", Operation = "test.rs.bound", Version = 1 },
+                },
+                ControlEdges = new List<ControlEdge> { new ControlEdge("n1", "n2") },
+                Inputs = new List<WorkflowInput>
+                {
+                    new WorkflowInput("path", "unity.AssetPath", Required: true),
+                    new WorkflowInput("count", "core.Int", Required: false, Json("7")),
+                    new WorkflowInput("note", "core.String", Required: false),
+                    new WorkflowInput("root", "unity.GameObjectRef", Required: true),
+                    new WorkflowInput("data", "core.Json", Required: true),
+                },
+            }).Value!;
+            var steps = new[]
+            {
+                Step(0, "n1", "test.rs.m1", 'd',
+                    outputTypes: new Dictionary<string, string> { ["mark"] = "core.String" },
+                    transitions: new Dictionary<string, int> { ["next"] = 1 }),
+                Step(1, "n2", "test.rs.bound", 'e',
+                    inputs: new Dictionary<string, InputSource>
+                    {
+                        ["given"] = new FromInput("path"),
+                        ["fallback"] = new FromInput("count"),
+                        ["omitted"] = new FromInput("note"),
+                        ["target"] = new FromInput("root"),
+                        ["payload"] = new FromInput("data"),
+                    },
+                    outputTypes: new Dictionary<string, string> { ["done"] = "core.Bool" },
+                    timeoutSeconds: 600),
+            };
+            return AcceptRun(
+                fixture,
+                Plan(
+                    steps,
+                    inputs: Json(
+                        "{\"path\":\"Assets/A.txt\",\"root\":" + LiveRoot +
+                        ",\"data\":" + LiveRoot + "}"),
+                    approvals: approvals,
+                    declaredInputs: (JArray)document.Canonical.ToToken()["inputs"]!),
+                document);
+        }
+
+        private static string BoundInputsCall(string call, string root) =>
+            call +
+            "\n  given: unity.AssetPath = \"Assets/A.txt\"" +
+            "\n  fallback: core.Int = 7" +
+            "\n  omitted: core.String = missing" +
+            "\n  target: unity.GameObjectRef = " + root +
+            "\n  payload: core.Json = " + LiveRoot;
+
+        private Fixture BoundInputsSession(string session)
+        {
+            var fixture = NewFixture(session);
+            fixture.Register(() => new MarkerOperation("test.rs.m1", new List<string>()), 'd');
+            fixture.Register(() => new BoundInputsOperation(fixture), 'e');
+            return fixture;
+        }
+
+        // The journal keeps 1 record of an accepted Run, 4 up to the end of the
+        // first step and 6 up to the wait of the second.
+        [TestCase(1, Session, LiveRoot, "execute", "poll", TestName = "BoundInputs_AfterAReloadOfAQueuedRun")]
+        [TestCase(1, Session2, StaleRoot, "execute", "poll", TestName = "BoundInputs_AfterARestartOfAQueuedRun")]
+        [TestCase(4, Session, LiveRoot, "execute", "poll", TestName = "BoundInputs_AfterAReloadBeforeTheStep")]
+        [TestCase(4, Session2, StaleRoot, "execute", "poll", TestName = "BoundInputs_AfterARestartBeforeTheStep")]
+        [TestCase(6, Session, LiveRoot, "poll", TestName = "BoundInputs_AfterAReloadOfTheWaitingStep")]
+        [TestCase(6, Session2, StaleRoot, "poll", TestName = "BoundInputs_AfterARestartOfTheWaitingStep")]
+        public void ResumedStepReadsItsWorkflowInputsLikeAnUninterruptedOne(
+            int records, string session, string root, params string[] calls)
+        {
+            var live = BoundInputsSession(Session);
+            var runId = AcceptBoundInputsRun(live);
+            Ticks(live, 1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(live, 2);
+            Assert.AreEqual(RunState.Succeeded, Load(runId).State);
+            Assert.AreEqual(
+                new[] { BoundInputsCall("execute", LiveRoot), BoundInputsCall("poll", LiveRoot) },
+                live.Events);
+            TruncateJournal(live, runId, records);
+            live.Coordinator.Dispose();
+
+            var fresh = BoundInputsSession(session);
+            Assert.IsTrue(fresh.Loop.Resume(runId).Ok, "resume failed");
+            Ticks(fresh, 1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 2);
+
+            Assert.AreEqual(RunState.Succeeded, Load(runId).State);
+            Assert.AreEqual(calls.Select(call => BoundInputsCall(call, root)), fresh.Events);
+        }
+
+        [Test]
+        public void BoundInputs_AfterARestartOfARunWaitingForApproval()
+        {
+            var live = BoundInputsSession(Session);
+            var runId = AcceptBoundInputsRun(
+                live, new ApprovalRequirement("n2", "file_write", "test.rs.bound v1"));
+            live.Coordinator.Dispose();
+
+            var fresh = BoundInputsSession(Session2);
+            Assert.AreEqual(RunState.AwaitingApproval, fresh.Loop.Resume(runId).Value!.State);
+            Assert.IsTrue(fresh.Coordinator.Approve(runId, "human reviewer").Ok);
+            Ticks(fresh, 1);
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Ticks(fresh, 2);
+
+            Assert.AreEqual(RunState.Succeeded, Load(runId).State);
+            Assert.AreEqual(
+                new[] { BoundInputsCall("execute", StaleRoot), BoundInputsCall("poll", StaleRoot) },
+                fresh.Events);
+        }
+
+        [TestCase(Session, LiveRoot, TestName = "BoundInputs_CancelAfterAReload")]
+        [TestCase(Session2, StaleRoot, TestName = "BoundInputs_CancelAfterARestart")]
+        public void CancelAfterAResumeReadsTheWorkflowInputs(string session, string root)
+        {
+            var live = BoundInputsSession(Session);
+            var runId = AcceptBoundInputsRun(live);
+            Ticks(live, 1);
+            Assert.AreEqual(StepState.Waiting, Load(runId).Steps[1].State);
+            live.Coordinator.Dispose();
+
+            var fresh = BoundInputsSession(session);
+            Assert.IsTrue(fresh.Loop.Resume(runId).Ok, "resume failed");
+            Assert.IsTrue(fresh.Coordinator.Cancel(runId, "stop it").Ok);
+            Ticks(fresh, 1);
+
+            Assert.AreEqual(RunState.Cancelled, Load(runId).State);
+            Assert.AreEqual(new[] { BoundInputsCall("cancel", root) }, fresh.Events);
         }
 
         // ── SPEC §F4 item 2 (2026-12-07): recovery environment gate ─────

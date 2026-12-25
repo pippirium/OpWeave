@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using OpWeave.Core;
+using OpWeave.Core.Operations;
 using OpWeave.UnityAdapter;
 using UnityEditor;
 using UnityEditor.PackageManager;
@@ -144,6 +145,16 @@ namespace OpWeave.Operations
                 ? Result<string>.Failure(InvalidPath(port))
                 : Result<string>.Success(normalized);
         }
+
+        /// <summary>
+        /// The allowed paths a Preflight judges by (SPEC §G7 item 1): the list
+        /// the Dry Run's context carries, because no Run is active then (SPEC
+        /// §D8), and otherwise the frozen snapshot <paramref name="activeRun"/>
+        /// answers.
+        /// </summary>
+        internal static IReadOnlyList<string>? PreflightAllowedPaths(
+            StepContext ctx, Func<IReadOnlyList<string>?> activeRun) =>
+            (ctx as UnityStepContext)?.DryRunAllowedPaths ?? activeRun();
 
         /// <summary>
         /// The roots a read may cover (SPEC §G7 item 1): the normalized

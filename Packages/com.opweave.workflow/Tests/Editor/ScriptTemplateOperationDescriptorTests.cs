@@ -31,11 +31,6 @@ namespace OpWeave.UnityAdapter.Tests
     {
         private const string OperationsAssembly = "OpWeave.Operations";
 
-        private static readonly string[] OperationIds =
-        {
-            CreateScriptFromTemplateOperation.OperationId,
-        };
-
         private sealed class StubStaticContext : StaticContext
         {
             private readonly IReadOnlyDictionary<string, InputValue> _parameters;

@@ -11,6 +11,7 @@
 // extraction ticket requires.
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
 using OpWeave.Core.Compiler;
@@ -19,6 +20,7 @@ using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
 using OpWeave.DocumentServices;
 using OpWeave.Operations;
+using OpWeave.UnityAdapter;
 using OpWeave.UnityAdapter.Tests;
 using UnityEngine;
 
@@ -152,6 +154,7 @@ namespace OpWeave.DocumentServices.Tests
             // through DocumentRunAcceptance — the same chain the GTK Run
             // action drives, with no GTK type in play.
             var events = new List<string>();
+            var windows = CoordinatorRunLock.IsWindowsPlatform;
             var fixture = new RunnerHostFixture(
                 Path.Combine(_dir, "host"));
             try
@@ -212,6 +215,72 @@ namespace OpWeave.DocumentServices.Tests
                     fixture.Host, plan!, document, preStartConfirmed: true);
                 Assert.IsTrue(accepted.Ok, accepted.Message);
                 Assert.IsNotNull(accepted.RunId);
+
+                // The action surfaces show the message alone, so a refusal
+                // names its reason there.
+                CoordinatorRunLock.IsWindowsPlatform = false;
+                var refused = DocumentRunAcceptance.Accept(
+                    fixture.Host, plan!, document, preStartConfirmed: true);
+                Assert.IsFalse(refused.Ok, refused.Message);
+                Assert.AreEqual(
+                    "Run was refused at acceptance: OW-RUN-002 " +
+                        CoordinatorRunLock.NonWindowsExclusionCause,
+                    refused.Message);
+            }
+            finally
+            {
+                CoordinatorRunLock.IsWindowsPlatform = windows;
+                fixture.Dispose();
+            }
+        }
+
+        // SPEC §D9: a document surface resolves the saved child files of the open
+        // project, and what it compiles really runs.
+        [Test]
+        public void DocumentValidation_CompilesTheSavedChild_IntoAPlanThatRuns()
+        {
+            var fixture = new RunnerHostFixture(Path.Combine(_dir, "host"));
+            try
+            {
+                fixture.Register(new StartOperation(), 'a');
+                using var child = new SavedChildScenario(fixture);
+                var parent = WorkflowSerializer.Read(child.Parent().ToString());
+
+                DocumentCompileOutcome Compile(ValidationMode mode) =>
+                    DocumentValidation.Compile(
+                        () => parent,
+                        () => fixture.Host.CurrentRunPolicyEnvironment(),
+                        () => fixture.Snapshot(),
+                        mode,
+                        ActorKind.Human);
+
+                foreach (var mode in new[] { ValidationMode.Static, ValidationMode.DryRun })
+                {
+                    var outcome = Compile(mode);
+                    Assert.IsTrue(outcome.Report!.Ok, string.Join("; ", outcome.Diagnostics));
+                }
+                Assert.IsEmpty(child.Ran, "neither mode executes a step");
+
+                var accepted = DocumentRunAcceptance.Accept(
+                    fixture.Host, Compile(ValidationMode.Static).Report!.Plan!, parent.Value!,
+                    preStartConfirmed: true);
+                Assert.IsTrue(accepted.Ok, accepted.Message);
+                for (var i = 0; i < 5; i++)
+                {
+                    fixture.Host.Tick();
+                }
+                Assert.AreEqual(
+                    RunState.Succeeded, fixture.Host.Coordinator.StateOf(accepted.RunId!));
+                Assert.That(child.Ran, Is.EqualTo(SavedChildScenario.ExpectedRun));
+
+                child.DeleteChild();
+                foreach (var mode in new[] { ValidationMode.Static, ValidationMode.DryRun })
+                {
+                    Assert.That(
+                        Compile(mode).Report!.Errors.Select(
+                            error => error.Code + " " + error.NodeId),
+                        Is.EqualTo(new[] { "OW-VAL-016 sub" }));
+                }
             }
             finally
             {

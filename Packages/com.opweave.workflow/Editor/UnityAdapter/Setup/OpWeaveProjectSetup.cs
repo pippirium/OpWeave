@@ -321,12 +321,15 @@ namespace OpWeave.UnityAdapter
                 var owned = coordinator.ResolveOwnedPath(absolute);
                 if (owned.Status != PathResolveStatus.Resolved)
                 {
-                    return Failed(entry, "the item could not be created");
+                    return Failed(entry, "the item could not be created: " + owned.ErrorMessage);
                 }
                 var acquired = coordinator.TryAcquire(owned.ResolvedPath!);
                 if (acquired.Status != AcquireStatus.Acquired)
                 {
-                    return Failed(entry, "the item could not be created");
+                    return Failed(entry, "the item could not be created: " +
+                        (acquired.Status == AcquireStatus.Busy
+                            ? "the file is busy in another editor or process"
+                            : acquired.ErrorMessage));
                 }
                 using (acquired.Lock)
                 {

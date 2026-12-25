@@ -242,10 +242,6 @@ namespace OpWeave.LegacyEditor.Tests
             }
         }
 
-        private static LegacyEdgeRef EdgeIdentity(Edge edge) =>
-            edge.userData as LegacyEdgeRef ??
-            throw new AssertionException("the edge carries no document identity");
-
         private static Edge FindDocumentEdge(
             LegacyGraphView view, bool control, string toNode, string toPort)
         {

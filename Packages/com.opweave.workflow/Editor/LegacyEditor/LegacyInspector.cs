@@ -14,6 +14,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using OpWeave.Core;
 using OpWeave.Core.Model;
@@ -82,16 +83,28 @@ namespace OpWeave.LegacyEditor
         }
 
         /// <summary>
+        /// The input ports the pane has a row for: those of
+        /// <paramref name="descriptor"/> (null while the Operation is not
+        /// registered), then every parameter it does not declare, so nothing in
+        /// the document is hidden or unreachable.
+        /// </summary>
+        internal static (IReadOnlyList<PortDescriptor>? Declared, IReadOnlyList<string> Undeclared)
+            PortsOf(NodeModel model, OperationDescriptor? descriptor) =>
+            (descriptor?.Inputs, model.Parameters.Keys
+                .Where(name => descriptor is null ||
+                    descriptor.Inputs.All(port => port.Name != name))
+                .ToList());
+
+        /// <summary>
         /// Draws the inspector for node <paramref name="nodeId"/> of
-        /// <paramref name="document"/> — its header, one row per declared
-        /// input port and a row for every parameter the descriptor does
-        /// not declare, so nothing in the document is hidden or
-        /// unreachable.
+        /// <paramref name="document"/> — its header and one row per port of
+        /// <paramref name="ports"/> (<see cref="PortsOf"/>).
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="document"/> or <paramref name="nodeId"/> is null.</exception>
         internal void Draw(
             WorkflowDocument document,
             RegistrySnapshot? snapshot,
+            (IReadOnlyList<PortDescriptor>? Declared, IReadOnlyList<string> Undeclared) ports,
             string nodeId)
         {
             if (document is null)
@@ -128,10 +141,7 @@ namespace OpWeave.LegacyEditor
                 EditorGUILayout.LabelField("Label", label);
             }
 
-            var descriptor =
-                snapshot?.Find(model.Operation, model.Version)?.Descriptor;
-            var declared = new HashSet<string>(StringComparer.Ordinal);
-            if (descriptor is null)
+            if (ports.Declared is null)
             {
                 EditorGUILayout.HelpBox(
                     model.Operation +
@@ -143,9 +153,8 @@ namespace OpWeave.LegacyEditor
             {
                 EditorGUILayout.Space();
                 EditorGUILayout.LabelField("Input ports", EditorStyles.boldLabel);
-                foreach (var port in descriptor.Inputs)
+                foreach (var port in ports.Declared)
                 {
-                    declared.Add(port.Name);
                     DrawPort(document, snapshot, model, port);
                 }
             }
@@ -153,21 +162,13 @@ namespace OpWeave.LegacyEditor
             // Parameters the descriptor does not declare are document
             // content — shown and editable through the generic editor,
             // never hidden (§H9 仕様 5: nothing silently dropped).
-            var extra = new List<string>();
-            foreach (var name in model.Parameters.Keys)
-            {
-                if (!declared.Contains(name))
-                {
-                    extra.Add(name);
-                }
-            }
-            if (extra.Count != 0)
+            if (ports.Undeclared.Count != 0)
             {
                 EditorGUILayout.Space();
                 EditorGUILayout.LabelField(
                     "Parameters without a declared port",
                     EditorStyles.boldLabel);
-                foreach (var name in extra)
+                foreach (var name in ports.Undeclared)
                 {
                     DrawPort(document, snapshot, model, null, name);
                 }

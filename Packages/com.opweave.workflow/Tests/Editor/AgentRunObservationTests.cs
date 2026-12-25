@@ -17,6 +17,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -27,6 +28,7 @@ using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
+using OpWeave.Operations;
 using OpWeave.UnityAdapter;
 
 namespace OpWeave.UnityAdapter.Tests
@@ -1417,6 +1419,62 @@ namespace OpWeave.UnityAdapter.Tests
             finally
             {
                 AgentApiInstaller.Reset();
+            }
+        }
+
+        // SPEC §D9: the installed service reads the saved child of the open
+        // project, and status, logs and changes name its step the same way.
+        [Test]
+        public void InstalledService_RunsASavedChild_AndNamesItsStepEverywhere()
+        {
+            var fixture = NewFixture();
+            fixture.Register(new RunnerHostFixture.MarkerOperation("core.start", fixture.Events), 'a');
+            fixture.Register(new EmitOperation(OpEmit, fixture.Host,
+                writes: new[] { (Severity.Warning, "written by the child", (JsonValue?)null) },
+                changePaths: new[] { "Assets/FromTheChild.asset" }), 'c');
+            fixture.Register(new SubworkflowOperation(), 'e');
+            var folder = "Assets/OpWeaveAgentObserveChild_" +
+                Guid.NewGuid().ToString("N").Substring(0, 8);
+            var fullFolder = Path.Combine(RunnerHostFixture.ProjectRoot, folder);
+            JObject Flow(string id, string node) => JObject.Parse(
+                "{\"schemaVersion\":\"1.0\",\"id\":\"" + id + "\",\"nodes\":[" +
+                "{\"id\":\"start\",\"operation\":\"core.start\",\"version\":1}," + node + "]," +
+                "\"controlEdges\":[{\"from\":\"start\",\"to\":\"step\"}]}");
+            try
+            {
+                Directory.CreateDirectory(fullFolder);
+                File.WriteAllText(
+                    Path.Combine(fullFolder, "Child.opweave.json"),
+                    Flow("example.child", "{\"id\":\"step\",\"operation\":\"" + OpEmit +
+                        "\",\"version\":1}").ToString());
+                var api = AgentApiInstaller.Install(fixture.Host);
+
+                var executed = api.ExecuteWorkflow(new ExecuteWorkflowRequest(
+                    Flow("example.parent", "{\"id\":\"step\",\"operation\":\"core.subworkflow\"," +
+                        "\"version\":1,\"parameters\":{\"workflowPath\":\"" + folder +
+                        "/Child.opweave.json\"}}"),
+                    null, null));
+                Assert.IsTrue(executed.Ok, "execute failed: " + Describe(executed.Errors));
+                var runId = (string)((JObject)executed.Data!)["runId"]!;
+                Drive(fixture.Host, runId);
+
+                var steps = (JArray)api.GetRunStatus(new GetRunStatusRequest(runId)).Data!["steps"]!;
+                Assert.AreEqual(2, steps.Count);
+                Assert.AreEqual("step/step", (string?)steps[1]["node"]);
+                Assert.AreEqual("succeeded", (string?)steps[1]["state"]);
+                var logs = api.GetRunLogs(new GetRunLogsRequest(runId)).Data!;
+                var log = (JObject)((JArray)logs["logs"]!).Single(
+                    entry => (string?)entry["message"] == "written by the child");
+                Assert.AreEqual(1, (int?)log["step"]);
+                var change = (JObject)((JArray)logs["changes"]!).Single();
+                Assert.AreEqual(1, (int?)change["step"]);
+                Assert.AreEqual("step/step", (string?)change["nodeId"]);
+            }
+            finally
+            {
+                AgentApiInstaller.Reset();
+                Directory.Delete(fullFolder, recursive: true);
+                File.Delete(fullFolder + ".meta");
             }
         }
 

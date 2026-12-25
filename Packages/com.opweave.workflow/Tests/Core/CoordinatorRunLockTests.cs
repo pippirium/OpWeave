@@ -328,8 +328,8 @@ namespace OpWeave.Core.Tests
         // SPEC §E2 item 3 "v1 の対象外の OS" (decision D, T-W4.6-08): with
         // the platform seam forced off Windows the exclusion is treated as
         // unobtainable — OW-RUN-002 with the fixed cause — BEFORE
-        // coordinator.lock is opened or created, and the restored seam takes
-        // the Windows path again.
+        // coordinator.lock is opened or created, and on a Windows host the
+        // restored seam takes the Windows path again.
         [Test]
         public void NonWindows_TryAcquire_FailsClosedWithoutOpeningTheLock()
         {
@@ -352,6 +352,10 @@ namespace OpWeave.Core.Tests
                 CoordinatorRunLock.IsWindowsPlatform = previous;
             }
 
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            {
+                return;
+            }
             var windows = CoordinatorRunLock.TryAcquire(_root);
             Assert.That(windows.Ok, Is.True,
                 () => "the restored Windows path acquires again: " +

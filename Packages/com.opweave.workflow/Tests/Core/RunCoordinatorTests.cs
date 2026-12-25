@@ -98,17 +98,15 @@ namespace OpWeave.Core.Tests
         private sealed class CreatedRun
         {
             internal CreatedRun(
-                string runId, CompiledPlan plan, WorkflowDocument document, ActorKind actor)
+                string runId, CompiledPlan plan, ActorKind actor)
             {
                 RunId = runId;
                 Plan = plan;
-                Document = document;
                 Actor = actor;
             }
 
             internal string RunId { get; }
             internal CompiledPlan Plan { get; }
-            internal WorkflowDocument Document { get; }
             internal ActorKind Actor { get; }
         }
 
@@ -133,7 +131,7 @@ namespace OpWeave.Core.Tests
                     NextCreateResult = null;
                     return result;
                 }
-                Created.Add(new CreatedRun(runId, plan, document, actor));
+                Created.Add(new CreatedRun(runId, plan, actor));
                 return Result<Unit>.Success(Unit.Value);
             }
 
@@ -472,6 +470,31 @@ namespace OpWeave.Core.Tests
             AssertDiagnostic(
                 Accept(fixture, Plan(), Options(queue: true)), "OW-RUN-002",
                 "the sixth queued run must be rejected");
+        }
+
+        // SPEC §E2 item 3 "v1 の対象外の OS": no Run can ever start there, so a
+        // queued execute is refused like any other instead of waiting forever.
+        [TestCase(0)]
+        [TestCase(1)]
+        public void QueuedAcceptOnAnUnsupportedOsFailsOwRun002(int approvalCount)
+        {
+            var fixture = NewFixture();
+            var previous = CoordinatorRunLock.IsWindowsPlatform;
+            CoordinatorRunLock.IsWindowsPlatform = false;
+            try
+            {
+                var refused = Accept(
+                    fixture, Plan(approvalCount: approvalCount), Options(queue: true));
+                AssertDiagnostic(refused, "OW-RUN-002");
+                Assert.AreEqual(
+                    CoordinatorRunLock.NonWindowsExclusionCause,
+                    refused.Diagnostics[0].Message);
+                Assert.AreEqual(0, fixture.Store.Created.Count, "nothing is persisted");
+            }
+            finally
+            {
+                CoordinatorRunLock.IsWindowsPlatform = previous;
+            }
         }
 
         // SPEC §E2 items 2–3: a non-queued execute must be refused while ANY

@@ -109,6 +109,16 @@ namespace OpWeave.Core.Persistence
         internal static bool IsWindowsPlatform { get; set; } =
             Environment.OSVersion.Platform == PlatformID.Win32NT;
 
+        /// <summary>
+        /// The OW-RUN-002 answer of SPEC §E2 item 3's "v1 の対象外の OS", or
+        /// null on a supported host. Unlike a live owner's lock it never goes
+        /// away, so nothing may wait for it.
+        /// </summary>
+        internal static Diagnostic? UnsupportedOsRefusal() =>
+            IsWindowsPlatform
+                ? null
+                : ErrorCodes.Create(ErrorCodes.OW_RUN_002, NonWindowsExclusionCause);
+
         private readonly string _root;
         private FileStream? _stream;
         private IntPtr _rawHandle;
@@ -207,10 +217,9 @@ namespace OpWeave.Core.Persistence
             // v1-supported Windows Editor the exclusion is unproven, so it is
             // unobtainable — the same answer a live owner's lock gives —
             // before coordinator.lock is opened or created.
-            if (!IsWindowsPlatform)
+            if (UnsupportedOsRefusal() is { } unsupported)
             {
-                return Result<CoordinatorRunLock>.Failure(ErrorCodes.Create(
-                    ErrorCodes.OW_RUN_002, NonWindowsExclusionCause));
+                return Result<CoordinatorRunLock>.Failure(unsupported);
             }
             return TryAcquireWindows(root);
         }

@@ -34,13 +34,14 @@ namespace OpWeave.LegacyEditor.Tests
         private static readonly Regex IdGrammar =
             new Regex(@"^[A-Za-z][A-Za-z0-9_]{0,63}$");
 
-        // The explicit SPEC §I v1 standard-Operation catalog (36 ids,
+        // The explicit SPEC §I v1 standard-Operation catalog (37 ids,
         // all version 1), in §I.1–I.4 table order. The live-Registry
         // test cross-checks this table rather than trusting discovery
         // count alone: a missing or extra standard Operation fails.
         private static readonly string[] StandardOperationIds =
         {
             "core.start",
+            "core.subworkflow",
             "unity.scene.open",
             "unity.scene.create",
             "unity.scene.save",
@@ -1732,8 +1733,8 @@ namespace OpWeave.LegacyEditor.Tests
                 document = added.Document!;
                 nodeIds[id] = nodeId;
             }
-            Assert.AreEqual(37, nodeIds.Count,
-                "36 standard Operations plus AT-01 were added");
+            Assert.AreEqual(38, nodeIds.Count,
+                "37 standard Operations plus AT-01 were added");
 
             var view = new LegacyGraphView();
             try

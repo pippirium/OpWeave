@@ -134,7 +134,7 @@ namespace OpWeave.Core.Tests
             try
             {
                 Assert.AreEqual(
-                    HelperProjectIn(export),
+                    HelperProjectIn(Directory.GetCurrentDirectory()),
                     LockSmokeHarness.FindHelperProject(new string?[] { "." }));
             }
             finally
@@ -158,7 +158,8 @@ namespace OpWeave.Core.Tests
                     Path.Combine(
                         "Packages", "com.opweave.workflow", "Tests", "Core"),
                 });
-                Assert.AreEqual(HelperProjectIn(export), found);
+                Assert.AreEqual(
+                    HelperProjectIn(Directory.GetCurrentDirectory()), found);
             }
             finally
             {

@@ -121,10 +121,10 @@ namespace OpWeave.UnityAdapter.Tests
             while (ReloadPending() &&
                    EditorApplication.timeSinceStartup < deadline)
             {
-                if (ScriptReloadRequested())
-                {
-                    yield return new WaitForDomainReload();
-                }
+                // Cross on isCompiling too: the runner's reload lock holds
+                // the queued compile, so a reload is never requested until
+                // WaitForDomainReload unlocks it.
+                yield return new WaitForDomainReload();
                 yield return null;
             }
         }

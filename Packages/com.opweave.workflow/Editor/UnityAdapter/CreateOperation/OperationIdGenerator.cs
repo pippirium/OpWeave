@@ -42,9 +42,6 @@ namespace OpWeave.UnityAdapter
         /// <summary>The reserved-prefix-free namespace of generated IDs.</summary>
         internal const string GeneratedIdPrefix = "proj.op_";
 
-        /// <summary>The total length of a generated ID (prefix + 32 hex).</summary>
-        internal const int GeneratedIdLength = 40;
-
         /// <summary>The bounded number of draws before the commit fails.</summary>
         internal const int MaxGenerationAttempts = 8;
 

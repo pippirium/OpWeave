@@ -141,12 +141,6 @@ namespace OpWeave.Testing
         }
 
         /// <summary>
-        /// Drops the built table — the seam a test uses when it wants the next
-        /// lookup to re-scan the loaded assemblies.
-        /// </summary>
-        internal static void Invalidate() => _index = null;
-
-        /// <summary>
         /// Registers <paramref name="factory"/> as the instance
         /// <see cref="Resolve"/> produces for the (id, version) pair — the
         /// seam a contract check uses for an Operation whose only legal live

@@ -21,7 +21,7 @@ namespace OpWeave.Core.Compiler
     /// camelCased — <c>formatVersion</c>, <c>canonicalJsonVersion</c>,
     /// <c>planId</c>, <c>planHash</c>, <c>workflowId</c>, <c>workflowHash</c>,
     /// <c>registryHash</c>, <c>inputs</c>, <c>steps</c>, <c>outputs</c>,
-    /// <c>effects</c>, <c>approvals</c> and the reserved <c>sourceMap</c>
+    /// <c>effects</c>, <c>approvals</c> and the <c>sourceMap</c>
     /// (SPEC §N.5.5 item 2) — plus <c>planHashInput</c>, the verbatim SG-12
     /// twelve-field hash input the compiler produced (SPEC §0.6 SG-12; the
     /// member is required by the 2026-11-06 amendment). The
@@ -58,7 +58,7 @@ namespace OpWeave.Core.Compiler
     /// <c>canonicalJsonVersion</c> and <c>effects</c>↔the step-effect union
     /// are cross-checked so an edit to any semantic member is rejected. Fields the SPEC deliberately keeps
     /// out of planHash (<c>planId</c>, <c>workflowHash</c>,
-    /// <c>registryHash</c>, the reserved <c>sourceMap</c>) carry no execution
+    /// <c>registryHash</c>, the <c>sourceMap</c>) carry no execution
     /// meaning; their byte-level tampering is the planFileDigest check the
     /// Run Store performs (SPEC §D0.1). Failure diagnostics follow the SG-02
     /// internal convention — an empty <see cref="Diagnostic.Code"/>, a

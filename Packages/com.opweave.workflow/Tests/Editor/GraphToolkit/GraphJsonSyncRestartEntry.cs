@@ -355,7 +355,7 @@ namespace OpWeave.UnityAdapter.Tests
                 "a linked graph keeps its recorded path");
             var published = JsonSaveCoordinator.Sha256Hex(diskBefore);
             Require(
-                IntentFileOf(graph) is null ||
+                IntentFileOf() is null ||
                     (string.Equals(
                         IntentOutputHashOf(graph), published,
                         StringComparison.Ordinal) &&
@@ -377,7 +377,7 @@ namespace OpWeave.UnityAdapter.Tests
         private static void VerifyConflictRetry(string jobDir, string choice)
         {
             var graph = LoadGraph();
-            var intentPath = IntentFileOf(graph);
+            var intentPath = IntentFileOf();
             Require(intentPath is not null, "the pending intent must exist");
             var disk = File.ReadAllBytes(JsonPath);
             var diskHash = JsonSaveCoordinator.Sha256Hex(disk);
@@ -522,7 +522,7 @@ namespace OpWeave.UnityAdapter.Tests
         private static void VerifyReplacedIntentPrompt(string jobDir, string choice)
         {
             var graph = LoadGraph();
-            var intentPath = IntentFileOf(graph);
+            var intentPath = IntentFileOf();
             Require(intentPath is not null,
                 "the replaced intent must survive the session-2 crash");
             var diskHash = JsonSaveCoordinator.Sha256Hex(
@@ -549,7 +549,7 @@ namespace OpWeave.UnityAdapter.Tests
             var published = JsonSaveCoordinator.Sha256Hex(
                 File.ReadAllBytes(JsonPath));
             Require(
-                IntentFileOf(graph) is null ||
+                IntentFileOf() is null ||
                     (string.Equals(
                         IntentOutputHashOf(graph), published,
                         StringComparison.Ordinal) &&
@@ -617,8 +617,8 @@ namespace OpWeave.UnityAdapter.Tests
             return WorkflowDocumentFile.GuiOwnedHash(exported.Value!);
         }
 
-        // The intent record path for this graph, or null when none exists.
-        private static string? IntentFileOf(OpWeaveGraph graph)
+        // The intent record path for the graph asset, or null when none exists.
+        private static string? IntentFileOf()
         {
             var guid = AssetDatabase.AssetPathToGUID(AssetPath);
             Require(guid.Length != 0, "the graph asset must have a GUID");

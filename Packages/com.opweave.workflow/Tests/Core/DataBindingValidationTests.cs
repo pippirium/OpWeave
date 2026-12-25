@@ -22,7 +22,8 @@ namespace OpWeave.Core.Tests
     /// (PrefabAssetRef → required GameObjectRef → OW-TYPE-002), ConstantOnly
     /// ports fed by edge/binding → OW-OP-006 without echoing a value, WF input
     /// type assignability (OW-TYPE-002), missing required WF input →
-    /// OW-VAL-008, undeclared runtime inputs → one OW-VAL-014 warning each
+    /// OW-VAL-008, a bound input without a value on a required port →
+    /// OW-VAL-005, undeclared runtime inputs → one OW-VAL-014 warning each
     /// (SPEC §A6), codec-checked runtime input values, and the recorded
     /// suppliers/output types the Build Plan stage consumes (SPEC §D4
     /// item 6). The same
@@ -39,16 +40,7 @@ namespace OpWeave.Core.Tests
 
         private sealed class StubClassRelations : IClassRelationProvider
         {
-            private readonly Dictionary<string, bool> _answers =
-                new Dictionary<string, bool>(StringComparer.Ordinal);
-
-            internal void Answer(string classId, string baseClassId, bool verdict) =>
-                _answers[classId + " → " + baseClassId] = verdict;
-
-            public bool? IsSubclass(string classId, string baseClassId) =>
-                _answers.TryGetValue(classId + " → " + baseClassId, out var verdict)
-                    ? verdict
-                    : (bool?)null;
+            public bool? IsSubclass(string classId, string baseClassId) => null;
         }
 
         private static ITypeRegistry BuildTypes(IClassRelationProvider? relations = null)
@@ -767,6 +759,139 @@ namespace OpWeave.Core.Tests
             var report = Compile(data, null);
 
             Assert.IsEmpty(Errors(report, ErrorCodes.OW_VAL_008));
+        }
+
+        // ── SPEC §A0 / §A1 — a bound WF input without a value ─────────────────
+
+        // Every port kind an input can be bound to: required with and without
+        // a Descriptor default, and optional.
+        private static OperationDescriptor BoundSinkDescriptor() =>
+            Op.Define("example.bound_sink", 1)
+                .Summary("Consume workflow inputs.")
+                .Input("value", "core.Json", required: true)
+                .Input("fallback", "core.Json", required: true, @default: "port default")
+                .Input("note", "core.Json", required: false)
+                .Build();
+
+        // start → b with the input 'thing' bound to each named port of b.
+        private static ValidationReport CompileBound(
+            string? inputs, WorkflowInput input, params string[] ports) =>
+            Compile(
+                Data(
+                    new[]
+                    {
+                        Node("start", "core.start"),
+                        Node("b", "example.bound_sink",
+                            ports.Contains("value")
+                                ? null
+                                : new Dictionary<string, JToken> { ["value"] = 1 }),
+                    },
+                    new[] { new ControlEdge("start", "b") },
+                    inputBindings: ports.Select(
+                        port => new InputBinding(input.Id, new PortRef("b", port))),
+                    inputs: new[] { input }),
+                inputs is null ? null : Json(inputs),
+                Snapshot(s_types, Operations(StartDescriptor(), BoundSinkDescriptor())));
+
+        private static WorkflowInput Thing(bool required, string? defaultJson = null) =>
+            new WorkflowInput(
+                "thing", "core.Json", required,
+                defaultJson is null ? null : Json(defaultJson));
+
+        private static string[] ErrorCodesOf(ValidationReport report) =>
+            report.Errors.Select(d => d.Code).ToArray();
+
+        [TestCase("{}")]
+        [TestCase("{\"other\":1}")]
+        public void BoundInputWithoutValueOnRequiredPortReportsOwVal005(string inputs)
+        {
+            var report = CompileBound(inputs, Thing(required: false), "value");
+
+            Assert.AreEqual(new[] { ErrorCodes.OW_VAL_005 }, ErrorCodesOf(report));
+            Assert.IsNull(report.Plan);
+            var error = report.Errors.Single();
+            Assert.AreEqual("b", error.NodeId);
+            Assert.AreEqual("value", error.Port);
+            Assert.AreEqual("$.inputBindings[0]", error.JsonPath);
+            StringAssert.Contains("'thing'", error.Message);
+        }
+
+        // The binding is the port's explicit supplier, so the Descriptor
+        // default never stands in for it (SPEC §A1 item 2).
+        [Test]
+        public void BoundInputWithoutValueDoesNotFallBackToThePortDefault()
+        {
+            var report = CompileBound("{}", Thing(required: false), "fallback");
+
+            Assert.AreEqual(new[] { ErrorCodes.OW_VAL_005 }, ErrorCodesOf(report));
+            Assert.AreEqual("fallback", report.Errors.Single().Port);
+        }
+
+        [Test]
+        public void BoundInputWithoutValueIsReportedForEachRequiredPort()
+        {
+            var report = CompileBound(
+                "{}", Thing(required: false), "note", "value", "fallback");
+
+            Assert.AreEqual(
+                new[] { ("value", "$.inputBindings[1]"), ("fallback", "$.inputBindings[2]") },
+                report.Errors.Select(d => (d.Port, d.JsonPath)).ToArray());
+        }
+
+        // The input's own OW-VAL-008 already names the cause.
+        [Test]
+        public void MissingRequiredInputOnRequiredPortReportsOwVal008Only()
+        {
+            var report = CompileBound("{}", Thing(required: true), "value");
+
+            Assert.AreEqual(new[] { ErrorCodes.OW_VAL_008 }, ErrorCodesOf(report));
+        }
+
+        // Not known yet (null inputs), a supplied value, a declared default —
+        // an explicit JSON null counts as either — and an optional port, which
+        // stays Missing.
+        [TestCase(null, null, "value")]
+        [TestCase("{\"thing\":1}", null, "value")]
+        [TestCase("{\"thing\":null}", null, "value")]
+        [TestCase("{}", "1", "value")]
+        [TestCase("{}", "null", "value")]
+        [TestCase("{}", null, "note")]
+        public void BoundOptionalInputPasses(string? inputs, string? defaultJson, string port)
+        {
+            var report = CompileBound(inputs, Thing(required: false, defaultJson), port);
+
+            Assert.IsTrue(report.Ok, string.Join(
+                "; ", report.Errors.Select(d => d.Code + " " + d.Message)));
+            Assert.AreEqual(new FromInput("thing"), report.Plan!.Steps[1].Inputs[port]);
+        }
+
+        // A binding that must be removed anyway is not also reported as empty.
+        [Test]
+        public void RejectedBindingWithoutValueKeepsItsOwnDiagnosticOnly()
+        {
+            var constantOnly = Compile(
+                Data(
+                    new[] { Node("start", "core.start"), Node("b", "example.constant") },
+                    new[] { new ControlEdge("start", "b") },
+                    inputBindings: new[]
+                    {
+                        new InputBinding("text", new PortRef("b", "id")),
+                    },
+                    inputs: new[] { new WorkflowInput("text", "core.String", false) }),
+                Json("{}"));
+            Assert.AreEqual(new[] { ErrorCodes.OW_OP_006 }, ErrorCodesOf(constantOnly));
+
+            var data = LinearData();
+            data.Inputs = new List<WorkflowInput>
+            {
+                new WorkflowInput("thing", "unity.GameObjectRef", false),
+            };
+            data.InputBindings = new List<InputBinding>
+            {
+                new InputBinding("thing", new PortRef("b", "target")),
+            };
+            Assert.AreEqual(
+                new[] { ErrorCodes.OW_VAL_006 }, ErrorCodesOf(Compile(data, Json("{}"))));
         }
 
         [Test]

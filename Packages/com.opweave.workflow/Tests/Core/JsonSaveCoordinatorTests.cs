@@ -91,6 +91,75 @@ namespace OpWeave.Core.Tests
         }
 
         [Test]
+        public void OpenOwnedFile_ReadsTheFileItNames_AndRefusesWhatItCannotOpen()
+        {
+            var root = NewProjectRoot();
+            var target = TargetIn(root, "a.opweave.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "inside");
+            var coordinator = new JsonSaveCoordinator(root);
+
+            var opened = coordinator.OpenOwnedFile(
+                "Assets/Workflows/a.opweave.json", out var stream);
+            using (var reader = new StreamReader(stream!))
+            {
+                Assert.AreEqual("inside", reader.ReadToEnd());
+            }
+            Assert.AreEqual(PathResolveStatus.Resolved, opened.Status);
+            Assert.AreEqual(
+                coordinator.ResolveOwnedPath(target).ResolvedPath, opened.ResolvedPath);
+
+            void AssertNotOpened(string path, PathResolveStatus status)
+            {
+                Assert.AreEqual(
+                    status, coordinator.OpenOwnedFile(path, out var none).Status, path);
+                Assert.IsNull(none);
+            }
+            AssertNotOpened("Assets/Workflows/missing.opweave.json", PathResolveStatus.IoError);
+            AssertNotOpened("Assets/Workflows", PathResolveStatus.IoError);
+            AssertNotOpened("../outside.opweave.json", PathResolveStatus.Refused);
+            using (new FileStream(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                AssertNotOpened("Assets/Workflows/a.opweave.json", PathResolveStatus.IoError);
+            }
+        }
+
+        // The folder becomes a link to outside the project after the path was
+        // checked and before the file is opened.
+        [Test]
+        public void OpenOwnedFile_LinkSwappedInAfterTheCheck_Refused()
+        {
+            var root = NewProjectRoot();
+            var target = TargetIn(root, "a.opweave.json");
+            var folder = Path.GetDirectoryName(target)!;
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(target, "inside");
+            var outside = LockSmokeHarness.NewLockRoot();
+            _roots.Add(outside);
+            File.WriteAllText(Path.Combine(outside, "a.opweave.json"), "outside");
+            var coordinator = new JsonSaveCoordinator(root);
+
+            JsonSaveCoordinator.BeforeOpenForTesting = () =>
+            {
+                Directory.Move(folder, folder + "-moved");
+                CreateJunctionOrSymlink(folder, outside);
+            };
+            PathResolveResult opened;
+            FileStream? stream;
+            try
+            {
+                opened = coordinator.OpenOwnedFile(target, out stream);
+            }
+            finally
+            {
+                JsonSaveCoordinator.BeforeOpenForTesting = null;
+            }
+
+            Assert.AreEqual(PathResolveStatus.Refused, opened.Status);
+            Assert.IsNull(stream);
+        }
+
+        [Test]
         public void ResolveOwnedPath_JunctionEscape_Refused()
         {
             var root = NewProjectRoot();
@@ -105,6 +174,34 @@ namespace OpWeave.Core.Tests
             Assert.AreEqual(PathResolveStatus.Refused, resolved.Status,
                 "a path escaping the project through a junction/reparse " +
                 "point is refused before a lock is taken");
+        }
+
+        // One file, however it is spelled: the disk decides whether a case or
+        // Unicode variant opens the same file, and the answer follows it.
+        [Test]
+        public void IsSameFile_FollowsTheDiskNotTheSpelling()
+        {
+            var root = NewProjectRoot();
+            var target = TargetIn(root, "Own-\u304c.opweave.json");
+            var folder = Path.GetDirectoryName(target)!;
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(target, "{}");
+            var link = Path.Combine(root, "linked");
+            CreateJunctionOrSymlink(link, folder);
+            var coordinator = new JsonSaveCoordinator(root);
+
+            Assert.IsTrue(coordinator.IsSameFile(
+                "Assets/Workflows/Own-\u304c.opweave.json",
+                Path.Combine(link, "Own-\u304c.opweave.json")));
+            foreach (var name in new[]
+                { "OWN-\u304c.opweave.json", "Own-\u304b\u3099.opweave.json" })
+            {
+                var variant = TargetIn(root, name);
+                Assert.AreEqual(
+                    File.Exists(variant), coordinator.IsSameFile(target, variant));
+            }
+            Assert.IsFalse(coordinator.IsSameFile(target, TargetIn(root, "new.opweave.json")));
+            Assert.IsFalse(coordinator.IsSameFile("\0", target), "an unusable path names no file");
         }
 
         [Test]
@@ -393,7 +490,8 @@ namespace OpWeave.Core.Tests
         // platform seam forced off Windows makes the JSON save lock
         // unobtainable — the existing failed outcome with the fixed cause,
         // never Busy, never retried — before the lock file is created or
-        // opened, and the restored seam takes the Windows path again.
+        // opened, and on a Windows host the restored seam takes the Windows
+        // path again.
         [Test]
         public void NonWindows_Acquire_FailsWithoutLockFile()
         {
@@ -415,14 +513,18 @@ namespace OpWeave.Core.Tests
                 Assert.AreEqual(
                     "OpWeave v1 supports the Windows Editor only; the cross-process Run exclusion cannot be established on this platform.",
                     result.ErrorMessage);
-                Assert.IsFalse(File.Exists(lockPath),
-                    "the lock file is neither created nor opened");
+                Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(lockPath)),
+                    "neither the lock file nor its folder is created");
             }
             finally
             {
                 CoordinatorRunLock.IsWindowsPlatform = previous;
             }
 
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            {
+                return;
+            }
             var after = coordinator.TryAcquire(resolved, 500);
             Assert.AreEqual(AcquireStatus.Acquired, after.Status,
                 "the restored Windows path acquires again");

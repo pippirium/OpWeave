@@ -163,7 +163,7 @@ namespace OpWeave.UnityAdapter
                 plan.TestFilePath = plan.TargetFolder + "/" + TestsFolderName +
                     "/" + plan.TestClassName + ".cs";
             }
-            CheckCollisions(plan, request);
+            CheckCollisions(plan);
             return plan;
         }
 
@@ -223,7 +223,7 @@ namespace OpWeave.UnityAdapter
             {
                 PlanTestPlacement(plan);
             }
-            CheckCollisions(plan, request);
+            CheckCollisions(plan);
             CheckPorts(plan, request);
             CheckEffects(plan, request);
             if (request.Summary.Trim().Length > OperationDescriptorValidator.SummaryMaxLength)
@@ -235,8 +235,7 @@ namespace OpWeave.UnityAdapter
         }
 
         // ── Collisions (files and generated type names) ──────────────────
-        private static void CheckCollisions(
-            OperationCreatePlan plan, OperationCreateRequest request)
+        private static void CheckCollisions(OperationCreatePlan plan)
         {
             if (FileExists(plan.FilePath))
             {

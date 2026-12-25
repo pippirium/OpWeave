@@ -147,7 +147,7 @@ namespace OpWeave.DocumentServices
             DocumentSaveEvaluation? eval;
             using (acquired.Lock)
             {
-                eval = EvaluateForSave(lane, resolved, baseline);
+                eval = EvaluateForSave(lane, resolved);
                 if (eval.Action == DocumentSaveAction.Merge)
                 {
                     return MergeLocked(
@@ -193,8 +193,7 @@ namespace OpWeave.DocumentServices
         // the §H7 export as the document producer.
         private static DocumentSaveEvaluation EvaluateForSave(
             DocumentSyncLane lane,
-            string resolvedPath,
-            WorkflowDocument baseline)
+            string resolvedPath)
         {
             return DocumentSyncEvaluation.EvaluateForSave(
                 WorkflowDocumentFile.Read(resolvedPath),
@@ -540,7 +539,7 @@ namespace OpWeave.DocumentServices
                 {
                     var evaluated = EvaluateForPrompt(
                         coordinator, lane, resolvedPath!, displayPath!,
-                        baseline, context, assetPath);
+                        context, assetPath);
                     if (evaluated.Result is not null)
                     {
                         evaluated.Result = new DocumentSyncResult(
@@ -640,7 +639,6 @@ namespace OpWeave.DocumentServices
             DocumentSyncLane lane,
             string resolvedPath,
             string displayPath,
-            WorkflowDocument? baseline,
             ChoiceContext context,
             string? assetPath)
         {
@@ -684,7 +682,7 @@ namespace OpWeave.DocumentServices
                     }
                     case ChoiceContext.SaveLinked:
                     {
-                        var eval = EvaluateForSave(lane, resolvedPath, baseline!);
+                        var eval = EvaluateForSave(lane, resolvedPath);
                         if (eval.Action == DocumentSaveAction.Merge)
                         {
                             return new PromptEvaluation
@@ -1814,33 +1812,26 @@ namespace OpWeave.DocumentServices
                     DocumentSyncOutcome.Refused, false,
                     DocumentSyncChoice.Cancel, null);
             }
-            if (lane.Surface.LinkedPath.Length != 0)
+            var coordinator = Coordinator();
+            if (lane.Surface.LinkedPath.Length != 0 &&
+                coordinator.IsSameFile(lane.Surface.LinkedPath, resolved))
             {
-                var owned = Coordinator().ResolveOwnedPath(lane.Surface.LinkedPath);
-                if (owned.Status == PathResolveStatus.Resolved &&
-                    string.Equals(
-                        owned.ResolvedPath, resolved,
-                        PathComparisonForOs))
-                {
-                    // The copy lane never targets the lane's own source
-                    // of truth — that write belongs to the canonical save
-                    // with its conflict handling, intent records and
-                    // baseline move.
-                    return new DocumentSyncResult(
-                        new DocumentSyncCheck(
-                            DocumentSyncState.IoError, null, null,
-                            "the selected path is the " + lane.Surface.LaneNoun +
-                                "'s linked JSON source of truth — run " +
-                                lane.Surface.SaveActionText),
-                        DocumentSyncOutcome.Refused, false,
-                        DocumentSyncChoice.Cancel, null);
-                }
+                // The copy lane never targets the lane's own source
+                // of truth — that write belongs to the canonical save
+                // with its conflict handling, intent records and
+                // baseline move.
+                return new DocumentSyncResult(
+                    new DocumentSyncCheck(
+                        DocumentSyncState.IoError, null, null,
+                        "the selected path is the " + lane.Surface.LaneNoun +
+                            "'s linked JSON source of truth — run " +
+                            lane.Surface.SaveActionText),
+                    DocumentSyncOutcome.Refused, false,
+                    DocumentSyncChoice.Cancel, null);
             }
             var assetPath = lane.Surface.DefaultSeedPath;
             if (assetPath is not null &&
-                string.Equals(
-                    ResolveArbitraryPath(assetPath) ?? "", resolved,
-                    PathComparisonForOs))
+                coordinator.IsSameFile(assetPath, resolved))
             {
                 // An export writes .opweave.json — never the lane's own
                 // backing asset.
@@ -1962,13 +1953,5 @@ namespace OpWeave.DocumentServices
                 return null;
             }
         }
-
-        // The comparison the linked-path guard uses: ordinal on
-        // case-sensitive filesystems, case-insensitive on Windows — the
-        // same choice JsonSaveCoordinator makes for its resolved paths.
-        private static StringComparison PathComparisonForOs =>
-            Environment.OSVersion.Platform == PlatformID.Win32NT
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
     }
 }

@@ -504,7 +504,6 @@ namespace OpWeave.Pipeline.Tests
                 "`unity command package add`");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -711,7 +710,6 @@ namespace OpWeave.Pipeline.Tests
                 "`unity command package remove`");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample removal"));

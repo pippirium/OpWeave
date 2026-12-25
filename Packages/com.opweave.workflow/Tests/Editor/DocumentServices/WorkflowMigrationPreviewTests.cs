@@ -7,6 +7,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -15,7 +16,9 @@ using OpWeave.Core.Migration;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Runtime;
+using OpWeave.Operations;
 using OpWeave.UnityAdapter;
+using OpWeave.UnityAdapter.Tests;
 
 namespace OpWeave.DocumentServices.Tests
 {
@@ -180,6 +183,43 @@ namespace OpWeave.DocumentServices.Tests
                 () => null);
             Assert.AreEqual(WorkflowMigrationPreviewStatus.ValidationUnavailable, noRegistry.Status);
             Assert.IsFalse(noRegistry.CanApply);
+        }
+
+        // SPEC §D9: the preview judges a migrated parent by the saved child of the
+        // open project, like the editors and the Agent commands.
+        [Test]
+        public void Preview_OfAParentWorkflow_ReadsItsSavedChild()
+        {
+            var fixture = new RunnerHostFixture(Path.Combine(
+                RunnerHostFixture.ProjectRoot, "Library", "OpWeaveMigrationPreviewTests"));
+            try
+            {
+                fixture.Register(new StartOperation(), 'a');
+                using var child = new SavedChildScenario(fixture);
+                var source = child.Parent();
+                source["schemaVersion"] = "0.9";
+
+                WorkflowMigrationPreview Preview() => WorkflowMigrationPreviewBuilder.Build(
+                    source.ToString(), "revision",
+                    new IWorkflowMigration[] { new SchemaMigration() },
+                    new OperationMigrationCatalog(fixture.Snapshot()),
+                    () => Result<RunPolicyEnvironment>.Success(
+                        new RunPolicyEnvironment(OpWeaveSettings.Default)),
+                    () => fixture.Snapshot());
+
+                var preview = Preview();
+                Assert.AreEqual(WorkflowMigrationPreviewStatus.Ready, preview.Status);
+                Assert.IsEmpty(preview.ValidationDiagnostics);
+
+                child.DeleteChild();
+                Assert.That(
+                    Preview().ValidationDiagnostics.Select(d => d.Code + " " + d.NodeId),
+                    Is.EqualTo(new[] { "OW-VAL-016 sub" }));
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
         }
 
         [Test]

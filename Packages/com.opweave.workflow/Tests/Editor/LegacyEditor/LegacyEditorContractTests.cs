@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core.Model;
 using UnityEditor;
@@ -334,6 +335,33 @@ namespace OpWeave.LegacyEditor.Tests
             "    }\n" +
             "}\n";
 
+        // SPEC §D9 item 13 across the reload: a parent that uses one port its
+        // saved child has and one it does not.
+        private const string ChildSource =
+            @"{'schemaVersion':'1.0','id':'workflow.contract-child',
+            'inputs':[{'id':'folder','type':'unity.AssetPath','required':true}],
+            'outputs':[{'id':'made','from':{'node':'step','port':'path'}}],
+            'nodes':[{'id':'start','operation':'core.start','version':1},
+                {'id':'step','operation':'unity.asset.create_folder','version':1}],
+            'controlEdges':[{'from':'start','to':'step'}],
+            'inputBindings':[{'fromInput':'folder','to':{'node':'step','port':'path'}}]}";
+        private const string ParentSource =
+            @"{'schemaVersion':'1.0','id':'workflow.contract-second',
+            'outputs':[{'id':'made','from':{'node':'sub','port':'made'}}],
+            'nodes':[{'id':'start','operation':'core.start','version':1},
+                {'id':'sub','operation':'core.subworkflow','version':1,'parameters':{
+                    'workflowPath':'" + MarkerFolder + @"/Child.opweave.json','gone':1}}],
+            'controlEdges':[{'from':'start','to':'sub'}]}";
+
+        private static string ParentText => WorkflowSerializer.Write(
+            WorkflowSerializer.Read(JObject.Parse(ParentSource).ToString()).Value!);
+
+        // What the reloaded window shows on the subworkflow node.
+        private const string ParentPorts =
+            "in workflowPath unity.AssetPath, required; " +
+            "in folder unity.AssetPath, required; in gone not in child; " +
+            "out made unity.AssetPath";
+
         private static string ProbeFile =>
             Path.Combine(
                 ProjectRoot, "Library", "OpWeaveLegacyReloadProbe", "probe.txt");
@@ -426,14 +454,14 @@ namespace OpWeave.LegacyEditor.Tests
         // bound path + baseline revision + document id + session nonce
         // as the probe — then queue the real reload through the marker
         // compile and arm the sentinel.
-        private static PhaseResult RunPhaseBeforeReload()
+        private static PhaseResult RunPhaseBeforeReload(bool shown = false)
         {
             try
             {
                 // A re-drive leg runs in a fresh domain — the seam SetUp
                 // installed is gone, so phase-1 reinstalls it to keep the
                 // window detached headless.
-                LegacyEditorCommands.WindowPresenter = _ => { };
+                LegacyEditorCommands.WindowPresenter = shown ? null : _ => { };
                 var stored = LegacyEditorCommands.ToStoredPath(
                     Path.Combine(Dir, "reload.opweave.json"));
                 var full = LegacyEditorCommands.FullPathOf(stored);
@@ -476,9 +504,8 @@ namespace OpWeave.LegacyEditor.Tests
                 // one global document record shared by the first window.
                 var secondStored = LegacyEditorCommands.ToStoredPath(
                     Path.Combine(Dir, "reload-second.opweave.json"));
-                File.WriteAllBytes(LegacyEditorCommands.FullPathOf(secondStored),
-                    s_utf8.GetBytes(WorkflowSerializer.Write(
-                        Doc(id: "workflow.contract-second"))));
+                File.WriteAllText(
+                    LegacyEditorCommands.FullPathOf(secondStored), ParentText);
                 var second = LegacyEditorCommands.OpenForPath(secondStored, null);
                 if (second is null || second.BaselineBytesHash.Length == 0)
                 {
@@ -487,6 +514,11 @@ namespace OpWeave.LegacyEditor.Tests
                 if (!s_windows.Contains(second))
                 {
                     s_windows.Add(second);
+                }
+                if (shown)
+                {
+                    // The focus would refresh the second window too.
+                    window.Focus();
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(ProbeFile)!);
                 File.WriteAllText(ProbeFile,
@@ -497,6 +529,9 @@ namespace OpWeave.LegacyEditor.Tests
                 Directory.CreateDirectory(MarkerDisk);
                 File.WriteAllText(
                     Path.Combine(MarkerDisk, "ReloadMarker.cs"), MarkerSource);
+                File.WriteAllText(
+                    Path.Combine(MarkerDisk, "Child.opweave.json"),
+                    JObject.Parse(ChildSource).ToString());
                 AssetDatabase.Refresh();
                 ArmDomainSentinel();
                 return PhaseResult.Pass();
@@ -642,6 +677,14 @@ namespace OpWeave.LegacyEditor.Tests
                     return PhaseResult.Fail(
                         "the first window's unsaved edit leaked into the second window");
                 }
+                secondRestored.BuildView();
+                var ports = string.Join("; ", LegacyChildPortsTests.Shown(secondRestored));
+                if (ports != ParentPorts ||
+                    WorkflowSerializer.Write(secondRestored.Document) != ParentText)
+                {
+                    return PhaseResult.Fail(
+                        "the second window lost child ports or what uses them: " + ports);
+                }
                 if (!s_windows.Contains(restored))
                 {
                     s_windows.Add(restored);
@@ -697,10 +740,79 @@ namespace OpWeave.LegacyEditor.Tests
                     "re-driven pre-reload phase failed: " + redrive.Failure);
             }
 
+            for (var frame = 0;
+                LegacyJsonSync.RegistrySnapshot is null && frame < 10000; frame++)
+            {
+                yield return null;
+            }
             var phase2 = RunPhaseAfterReload();
             Assert.That(phase2.Ok, Is.True,
                 "post-reload phase failed: " + phase2.Failure);
             CleanupReloadArtifacts(refresh: false);
+        }
+
+        // An open window is drawn again before the Registry exists, and has to
+        // show the types of the ports once it does. Nothing here asks it to. It
+        // needs a graphics device: without one it is Ignored, which is not a pass
+        // (SPEC §H9).
+        [UnityTest]
+        [Timeout(180000)]
+        public IEnumerator RealWindow_ShowsTheTypedPortsAgain_AfterADomainReload()
+        {
+            LegacyChildPortsTests.RequireGraphicsDevice();
+            for (var leg = 0; leg <= MaxReDriveLegs; leg++)
+            {
+                if (!ProbeWrittenThisSession())
+                {
+                    CleanupReloadArtifacts(refresh: true);
+                    var before = RunPhaseBeforeReload(shown: true);
+                    Assert.IsTrue(before.Ok, before.Failure);
+                }
+                yield return new RecompileScripts();
+                var guard = 0;
+                while (DomainSentinelAlive && guard++ < 10000)
+                {
+                    yield return null;
+                }
+                Assert.IsFalse(DomainSentinelAlive,
+                    "the marker compile did not produce a domain reload");
+                if (ProbeWrittenThisSession())
+                {
+                    break;
+                }
+            }
+
+            for (var after = WaitForTheParentsPorts(); after.MoveNext();)
+            {
+                yield return after.Current;
+            }
+            CleanupReloadArtifacts(refresh: false);
+        }
+
+        // Apart from the test: the runner resumes that one without the objects its
+        // lambdas would share.
+        private static IEnumerator WaitForTheParentsPorts()
+        {
+            var path = File.ReadAllLines(ProbeFile)[3];
+            var windows = Resources.FindObjectsOfTypeAll<LegacyWorkflowWindow>();
+            var parent = windows.Single(window => window.BoundPath == path);
+            string Ports() => parent.View?.ElementFor("sub") is null
+                ? "no node"
+                : string.Join("; ", LegacyChildPortsTests.Shown(parent));
+            var deadline = EditorApplication.timeSinceStartup + 60;
+            while (Ports() != ParentPorts && EditorApplication.timeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+            var ports = Ports();
+            var text = WorkflowSerializer.Write(parent.Document!);
+            foreach (var window in windows)
+            {
+                window.DiscardChanges();
+                window.Close();
+            }
+            Assert.AreEqual(ParentPorts, ports);
+            Assert.AreEqual(ParentText, text);
         }
     }
 }

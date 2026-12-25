@@ -174,7 +174,7 @@ namespace OpWeave.Core.Persistence
         /// <c>RunAccepted</c> committed with plan.json — the producing
         /// session of the Plan-side values (execution inputs, constants,
         /// defaults) the SPEC §F4 item 4 handle discard compares with the
-        /// current Editor session on every rebuild.
+        /// current Editor session when a Run is adopted.
         /// </summary>
         public string? CreationSession { get; }
     }

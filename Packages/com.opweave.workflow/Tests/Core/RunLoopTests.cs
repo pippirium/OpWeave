@@ -751,12 +751,14 @@ namespace OpWeave.Core.Tests
         private static CompiledPlan Plan(
             PlanStep[] steps,
             PlanOutput[]? outputs = null,
-            JsonValue? inputs = null)
+            JsonValue? inputs = null,
+            string declaredInputs = "[]")
         {
             var hashInput = Json(
                 "{\"canonicalJsonVersion\":1,\"environmentIdentifiers\":{}," +
                 "\"executionInputs\":{},\"requiredEffects\":[]," +
-                "\"resolvedWorkflow\":{\"id\":\"" + WorkflowId + "\"},\"retry\":[]," +
+                "\"resolvedWorkflow\":{\"id\":\"" + WorkflowId + "\"," +
+                "\"inputs\":" + declaredInputs + "},\"retry\":[]," +
                 "\"steps\":[],\"timeouts\":[],\"transitions\":[]," +
                 "\"usedCodecFingerprints\":[],\"usedOperationFingerprints\":[]," +
                 "\"usedTypeFingerprints\":[]}");
@@ -1456,35 +1458,44 @@ namespace OpWeave.Core.Tests
 
         // ── SPEC §A6 test 1: an omitted input with a default runs ────────────
 
-        [Test]
-        public void OmittedInputWithDefaultRuns()
+        // The compiler keeps the binding as FromInput and the declared default
+        // in the Plan's resolvedWorkflow; the step reads the default only when
+        // the execution inputs carry no such member.
+        [TestCase("{}", "false", "echo:default-name")]
+        [TestCase("{}", "true", "echo:default-name")]
+        [TestCase("{\"name\":\"given\"}", "false", "echo:given")]
+        [TestCase("{\"name\":\"given\"}", "true", "echo:given")]
+        public void OmittedInputWithDefaultRuns(
+            string inputs, string required, string expected)
         {
             var fixture = NewFixture();
             var immediate = new OperationContractFixtures.ImmediateOperation();
             fixture.Register(immediate, 'd');
-            // The WF input was omitted at execution; the compiler resolved the
-            // declared default into the step's InputSource (SPEC §A6, §D7) —
-            // and a second port stays Missing, never a JSON null (§A0.1).
             var steps = new[]
             {
                 Step(0, "n1", "test.dummy.immediate", 'd',
                     inputs: new Dictionary<string, InputSource>
                     {
-                        ["name"] = new Default(Json("\"default-name\"")),
-                        ["optional"] = new Missing(),
+                        ["name"] = new FromInput("name"),
+                        ["optional"] = new FromInput("undefaulted"),
                     },
                     outputTypes: new Dictionary<string, string> { ["echo"] = "core.String" }),
             };
-            var runId = AcceptRun(fixture, Plan(steps, inputs: Json("{}")));
+            var runId = AcceptRun(fixture, Plan(
+                steps,
+                inputs: Json(inputs),
+                declaredInputs:
+                    "[{\"default\":\"default-name\",\"id\":\"name\"," +
+                    "\"required\":" + required + ",\"type\":\"core.String\"}," +
+                    "{\"id\":\"undefaulted\",\"required\":false,\"type\":\"core.String\"}]"));
 
             Assert.IsTrue(fixture.Loop.Tick().Ok);
 
+            Assert.AreEqual(RunState.Succeeded, fixture.Coordinator.StateOf(runId));
             var succeeded = RecordsOfType(fixture, JournalRecordType.StepSucceeded);
             Assert.AreEqual(1, succeeded.Count);
             Assert.AreEqual(
-                "echo:default-name", (string?)DataOf(succeeded[0])["outputs"]?["echo"],
-                "the omitted input executes with its default");
-            Assert.AreEqual(RunState.Succeeded, fixture.Coordinator.StateOf(runId));
+                expected, (string?)DataOf(succeeded[0])["outputs"]?["echo"]);
         }
 
         // ── SPEC §A6 test 2: outputs of unexecuted nodes are omitted ─────────

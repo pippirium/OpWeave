@@ -224,10 +224,14 @@ namespace OpWeave.GraphToolkit
         /// The outcome keeps the document, snapshot and report so an
         /// action can consume the <see cref="ValidationReport.Plan"/> the
         /// flattened diagnostics alone cannot hand back.
+        /// <paramref name="inputs"/> is <see cref="DocumentValidation.NoInputs"/>
+        /// for the Dry Run and Run actions — the graph passes no execution
+        /// inputs — and null (not known yet) while editing.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="graph"/> is null.</exception>
         internal static CompileOutcome Compile(
-            OpWeaveGraph graph, ValidationMode mode, ActorKind actor)
+            OpWeaveGraph graph, ValidationMode mode, ActorKind actor,
+            JsonValue? inputs = null)
         {
             if (graph is null)
             {
@@ -243,7 +247,7 @@ namespace OpWeave.GraphToolkit
                 () => GraphJsonConverter.Export(graph, BaseDocument()),
                 PolicyEnvironment,
                 GraphToolkitRegistry.SnapshotSource,
-                mode, actor);
+                mode, actor, inputs);
             var outcome = new CompileOutcome
             {
                 Document = shared.Document,
@@ -328,17 +332,24 @@ namespace OpWeave.GraphToolkit
         // Errors and warnings are materialized only from the result a
         // processing pass returns — a GraphLogger captured at callback time
         // is discarded once the callback returns, so the deferred pass
-        // re-triggers processing with an empty undo record (the only public
-        // graph state update) and logs inside the resulting OnGraphChanged.
+        // re-triggers processing and logs inside the resulting OnGraphChanged.
         private static void DefaultRequestProcessing(OpWeaveGraph graph)
         {
-            graph.UndoBeginRecordGraph("OpWeave live validation");
-            graph.UndoEndRecordGraph();
-            // The toolkit re-invokes OnGraphChanged only when a
-            // GraphViewEditorWindow has this graph open: UndoEndRecordGraph
-            // marks the window's changeset, and is a no-op in windowless
-            // (headless/EditMode) domains. When the poke is still pending
-            // no view will process it, so the deferred pass issues the
+            // The pass validates a changed graph, so its ports are brought up to
+            // date first. A published set belongs to the graph as it was.
+            if (!graph.publishOnly)
+            {
+                GraphPortRefresh.Run(graph);
+            }
+            // Only an open GraphViewEditorWindow turns the result into node
+            // badges. It processes the graph on its next update and consumes
+            // the pending poke there.
+            if (GraphWindowUpdate.Process(graph))
+            {
+                return;
+            }
+            // Without a window (headless/EditMode domains, a graph nobody
+            // opened) no view will process it, so the deferred pass issues the
             // identical call the window would — the toolkit's internal
             // GraphProcessingHelper.ProcessGraph, reached by reflection
             // because the internals are not public API. The pass builds
@@ -352,10 +363,6 @@ namespace OpWeave.GraphToolkit
             // still runs its real sink delivery — severity channel,
             // formatted message, resolved node context — but badge
             // materialization then remains genuinely view-bound.
-            if (!graph.validationPokePending)
-            {
-                return;
-            }
             if (ToolkitPass.TryRun(graph) && !graph.validationPokePending)
             {
                 return;
@@ -460,7 +467,7 @@ namespace OpWeave.GraphToolkit
         // only reads its non-GUI-owned members (schemaVersion, id and other
         // metadata), so a minimal document is enough — nodes, edges, inputs
         // and parameters all come from the graph itself.
-        private static WorkflowDocument BaseDocument()
+        internal static WorkflowDocument BaseDocument()
         {
             var created = WorkflowDocument.Create(new WorkflowDocumentData
             {

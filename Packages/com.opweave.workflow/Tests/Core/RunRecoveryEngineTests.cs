@@ -113,7 +113,6 @@ namespace OpWeave.Core.Tests
         /// <see cref="TerminationProven"/> are that world's lock method.</summary>
         private sealed class Fixture
         {
-            private readonly string _root;
             private RunLoop? _loop;
             private RunRecoveryEngine? _engine;
             internal readonly FileRunStore Store;
@@ -137,7 +136,6 @@ namespace OpWeave.Core.Tests
             internal Fixture(
                 string root, string session, FakeClock clock, FakeEditorState editor)
             {
-                _root = root;
                 Clock = clock;
                 Editor = editor;
                 LockSource = () => CoordinatorRunLock.TryAcquire(root);

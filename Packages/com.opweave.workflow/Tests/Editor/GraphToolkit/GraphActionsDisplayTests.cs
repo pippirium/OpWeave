@@ -17,8 +17,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
+using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
@@ -56,7 +58,6 @@ namespace OpWeave.UnityAdapter.Tests
         private RunnerHostFixture.LabelWaitableOperation _waitOp = null!;
         private readonly List<string> _events = new List<string>();
         private RecordingSink _sink = new RecordingSink();
-        private Action? _deferred;
         private bool _confirmAnswer;
         private RunApprovalDetail? _confirmDetail;
         private int _confirmCalls;
@@ -82,6 +83,7 @@ namespace OpWeave.UnityAdapter.Tests
             });
             _askOp = new AskDeleteOperation();
             _planOp = new PlannedChangeOperation();
+            _events.Clear();
             _markerOp = new RunnerHostFixture.MarkerOperation("test.ga.mark", _events);
             _waitOp = new RunnerHostFixture.LabelWaitableOperation("test.ga.wait");
             _fixture.Register(_askOp, 'c');
@@ -101,7 +103,7 @@ namespace OpWeave.UnityAdapter.Tests
             GraphLiveValidation.RequestProcessing =
                 graph => GraphLiveValidation.OnGraphChanged(graph, _sink);
             _previousSchedule = GraphLiveValidation.Schedule;
-            GraphLiveValidation.Schedule = (_, action) => _deferred = action;
+            GraphLiveValidation.Schedule = (_, _) => { };
             _previousRunnerHost = GraphActions.RunnerHost;
             GraphActions.RunnerHost = () => _fixture.Host;
             _previousConfirm = GraphActions.ConfirmAskEffects;
@@ -402,6 +404,165 @@ namespace OpWeave.UnityAdapter.Tests
             });
         }
 
+        // SPEC §A6: the graph passes no execution inputs, so at Dry Run and Run
+        // a required input without a default is known to be missing.
+        // Editing-time validation still treats inputs as not known.
+        [Test]
+        public void RequiredInputWithoutDefault_StopsDryRunAndRun_ButNotValidate()
+        {
+            WithGraph(graph =>
+            {
+                WireChain(graph, ("nPlanned", "test.ga.plan"));
+                graph.CreateVariable(
+                    "who",
+                    typeof(OwValue),
+                    new OwValue { json = "{\"required\":true,\"type\":\"core.String\"}" },
+                    VariableKind.Input);
+
+                var validated = GraphActions.Validate(graph);
+                var dryRun = GraphActions.DryRun(graph);
+                var run = GraphActions.Run(graph);
+
+                Assert.IsTrue(validated.Ok, Describe(validated));
+                foreach (var refused in new[] { dryRun, run })
+                {
+                    Assert.IsFalse(refused.Ok, Describe(refused));
+                    Assert.That(refused.Diagnostics
+                            .Where(d => d.Severity == Severity.Error).Select(d => d.Code),
+                        Is.EqualTo(new[] { "OW-VAL-008" }));
+                }
+                Assert.IsNull(run.RunId);
+                Assert.IsEmpty(_fixture.Host.Store.List(new RunQuery()).Value!);
+                Assert.AreEqual(0, _planOp.ExecuteCalls);
+            });
+        }
+
+        // SPEC §A0 / §A1: the same holds for an optional input without a default
+        // that feeds a required port.
+        [Test]
+        public void OptionalInputWithoutDefaultOnRequiredPort_StopsDryRunAndRun_ButNotValidate()
+        {
+            WithGraph(graph =>
+            {
+                Assert.IsTrue(GraphJsonConverter.Import(
+                    graph,
+                    "{\"schemaVersion\":\"1.0\",\"id\":\"example.empty-input\"," +
+                    "\"inputs\":[{\"id\":\"thing\",\"type\":\"unity.GameObjectRef\"," +
+                    "\"required\":false}],\"nodes\":[" +
+                    "{\"id\":\"start\",\"operation\":\"core.start\",\"version\":1}," +
+                    "{\"id\":\"nPlanned\",\"operation\":\"test.ga.plan\",\"version\":1}," +
+                    "{\"id\":\"nConsumer\",\"operation\":\"test.ga.consumer\",\"version\":1}]," +
+                    "\"controlEdges\":[{\"from\":\"start\",\"to\":\"nPlanned\"}," +
+                    "{\"from\":\"nPlanned\",\"to\":\"nConsumer\"}]," +
+                    "\"inputBindings\":[{\"fromInput\":\"thing\"," +
+                    "\"to\":{\"node\":\"nConsumer\",\"port\":\"target\"}}]}").Ok);
+
+                var validated = GraphActions.Validate(graph);
+                var dryRun = GraphActions.DryRun(graph);
+                var run = GraphActions.Run(graph);
+
+                Assert.IsTrue(validated.Ok, Describe(validated));
+                foreach (var refused in new[] { dryRun, run })
+                {
+                    Assert.IsFalse(refused.Ok, Describe(refused));
+                    var error = refused.Diagnostics.Single(d => d.Severity == Severity.Error);
+                    Assert.AreEqual("OW-VAL-005", error.Code);
+                    Assert.AreEqual("nConsumer", error.NodeId);
+                    // The graph lane keeps only the message and the node.
+                    StringAssert.Contains("'target'", error.Message);
+                    StringAssert.Contains("'thing'", error.Message);
+                }
+                Assert.IsNull(run.RunId);
+                Assert.IsEmpty(_fixture.Host.Store.List(new RunQuery()).Value!);
+                Assert.AreEqual(0, _planOp.ExecuteCalls);
+            });
+        }
+
+        // SPEC §D9: this editor runs the saved child, and a save keeps everything
+        // the document connects to its ports, with or without the child file.
+        [Test]
+        public void SubworkflowNode_RunsTheSavedChild_AndSavingKeepsItsConnections()
+        {
+            using var child = new SavedChildScenario(_fixture);
+            WithGraph(graph =>
+            {
+                var document = child.Parent();
+                Open(graph, document);
+
+                foreach (var passed in new[]
+                {
+                    GraphActions.Validate(graph), GraphActions.DryRun(graph),
+                })
+                {
+                    Assert.IsTrue(passed.Ok, Describe(passed));
+                }
+                Assert.IsEmpty(child.Ran);
+                var run = GraphActions.Run(graph);
+                Assert.IsTrue(run.Ok, Describe(run));
+                RunUntilTerminal(run.RunId!);
+                Assert.That(child.Ran, Is.EqualTo(SavedChildScenario.ExpectedRun));
+                AddLastStepAndSave(graph, document, "added");
+
+                child.DeleteChild();
+                Open(graph, document);
+                var refusedRun = GraphActions.Run(graph);
+                foreach (var refused in new[]
+                {
+                    GraphActions.Validate(graph), GraphActions.DryRun(graph), refusedRun,
+                })
+                {
+                    Assert.IsFalse(refused.Ok, Describe(refused));
+                    var error = refused.Diagnostics.Single(d => d.Severity == Severity.Error);
+                    Assert.AreEqual("OW-VAL-016 sub", error.Code + " " + error.NodeId);
+                }
+                Assert.IsNull(refusedRun.RunId);
+                Assert.AreEqual(1, _fixture.Host.Store.List(new RunQuery()).Value!.Count);
+                AddLastStepAndSave(graph, document, "added_later");
+            });
+        }
+
+        // The JSON next to the graph changed: the user reloads it.
+        private static void Open(OpWeaveGraph graph, JObject document)
+        {
+            document["title"] = "Edited " + Guid.NewGuid();
+            File.WriteAllText(TempJsonPath, document.ToString());
+            GraphJsonSync.OpenChoiceProvider = _ => DocumentSyncChoice.ReloadJson;
+            var opened = string.IsNullOrEmpty(graph.jsonPath)
+                ? GraphActions.ExportJson(graph)
+                : GraphActions.ImportJson(graph);
+            Assert.AreEqual("Graph reloaded from the JSON on disk.", opened.Message);
+        }
+
+        // The user appends a step and saves: the file holds that step and
+        // otherwise says what it said before.
+        private static void AddLastStepAndSave(
+            OpWeaveGraph graph, JObject document, string nodeId)
+        {
+            var last = (string)document["controlEdges"]!.Last!["to"]!;
+            var node = new OperationNode
+            {
+                operationId = "test.ga.mark", version = 1, nodeId = nodeId,
+            };
+            graph.AddNode(node);
+            Assert.IsTrue(graph.Connect(
+                graph.GetNodes().OfType<OperationNode>()
+                    .Single(existing => existing.nodeId == last).GetOutputPortByName("next"),
+                node.GetInputPortByName(OperationNode.ControlInputName)));
+            ((JArray)document["nodes"]!).Add(new JObject
+            {
+                ["id"] = nodeId, ["operation"] = "test.ga.mark", ["version"] = 1,
+            });
+            ((JArray)document["controlEdges"]!).Add(
+                new JObject { ["from"] = last, ["to"] = nodeId });
+
+            var saved = GraphActions.ExportJson(graph);
+            Assert.AreEqual("JSON saved: " + graph.jsonPath + ".", saved.Message);
+            Assert.AreEqual(
+                WorkflowSerializer.Read(document.ToString()).Value!.Canonical.CanonicalText,
+                WorkflowSerializer.Read(File.ReadAllText(graph.jsonPath))
+                    .Value!.Canonical.CanonicalText);
+        }
+
         // ── Cancel (SPEC §H8 item 2) ───────────────────────────────────
 
         [Test]
@@ -418,7 +579,7 @@ namespace OpWeave.UnityAdapter.Tests
                 var runId = run.RunId!;
 
                 // Drive until the waitable step is in flight, then cancel.
-                RunSteps(runId, 4);
+                RunSteps(4);
                 var cancelled = GraphActions.Cancel(graph);
                 Assert.IsTrue(cancelled.Ok, cancelled.Message);
                 Assert.AreEqual(runId, cancelled.RunId);
@@ -619,7 +780,7 @@ namespace OpWeave.UnityAdapter.Tests
             return ids;
         }
 
-        private void RunSteps(string runId, int maxTicks)
+        private void RunSteps(int maxTicks)
         {
             for (var i = 0; i < maxTicks; i++)
             {
@@ -860,7 +1021,6 @@ namespace OpWeave.UnityAdapter.Tests
         {
             internal string Level = "";
             internal string Message = "";
-            internal object? Context;
         }
 
         private sealed class RecordingSink : IErrorsAndWarnings
@@ -870,19 +1030,19 @@ namespace OpWeave.UnityAdapter.Tests
             public void LogError(object message, object context) =>
                 Entries.Add(new Entry
                 {
-                    Level = "error", Message = message?.ToString() ?? "", Context = context,
+                    Level = "error", Message = message?.ToString() ?? "",
                 });
 
             public void LogWarning(object message, object context) =>
                 Entries.Add(new Entry
                 {
-                    Level = "warning", Message = message?.ToString() ?? "", Context = context,
+                    Level = "warning", Message = message?.ToString() ?? "",
                 });
 
             public void Log(object message, object context) =>
                 Entries.Add(new Entry
                 {
-                    Level = "info", Message = message?.ToString() ?? "", Context = context,
+                    Level = "info", Message = message?.ToString() ?? "",
                 });
         }
     }

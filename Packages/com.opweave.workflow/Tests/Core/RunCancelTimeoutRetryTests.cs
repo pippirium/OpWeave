@@ -387,13 +387,10 @@ namespace OpWeave.Core.Tests
         {
             private readonly Queue<ReconcileResult> _verdicts;
             private readonly Diagnostic _error;
-            private readonly bool _failForever;
 
-            internal ReconcilableOperation(
-                IEnumerable<ReconcileResult> verdicts, bool failForever = false)
+            internal ReconcilableOperation(IEnumerable<ReconcileResult> verdicts)
             {
                 _verdicts = new Queue<ReconcileResult>(verdicts);
-                _failForever = failForever;
                 _error = ErrorCodes.Create(
                     ErrorCodes.OW_UNITY_008, "A transient failure.", retryable: true);
                 Descriptor = Op.Define("test.e6e7.reconcilable", 1)
@@ -420,7 +417,7 @@ namespace OpWeave.Core.Tests
             public StepResult Execute(StepContext ctx)
             {
                 ExecuteCalls++;
-                if (_failForever || ExecuteCalls == 1)
+                if (ExecuteCalls == 1)
                 {
                     return StepResult.Failed(_error);
                 }
@@ -448,11 +445,8 @@ namespace OpWeave.Core.Tests
         /// jump the fake clock past the step deadline.</summary>
         private sealed class HookedImmediateOperation : IOperation
         {
-            private readonly string _id;
-
             internal HookedImmediateOperation(string id)
             {
-                _id = id;
                 Descriptor = Op.Define(id, 1)
                     .Summary("Runs a hook then succeeds.")
                     .Effects(EffectNames.Read)
@@ -492,11 +486,8 @@ namespace OpWeave.Core.Tests
         /// Run resources through the context's IRunResourceRegistry.</summary>
         private sealed class ResourceOperation : IOperation
         {
-            private readonly string _id;
-
             internal ResourceOperation(string id)
             {
-                _id = id;
                 Descriptor = Op.Define(id, 1)
                     .Summary("Acquires a Run resource.")
                     .Effects(EffectNames.Read)

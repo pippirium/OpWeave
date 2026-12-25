@@ -80,11 +80,8 @@ namespace OpWeave.LegacyEditor
         /// <summary>The menu path the open-Run-Viewer action executes.</summary>
         internal const string RunViewerMenuPath = "Window/OpWeave/Runs";
 
-        // The production bindings are held as single delegate instances:
-        // reset and occupancy inspection use reference identity, so a
-        // method-group conversion at each use can never masquerade as the
-        // production binding after a test substitution (the lane's
-        // sync-seam discipline).
+        // The production bindings are held as single delegate instances, so
+        // the reset below restores the very binding each seam started with.
         private static readonly Func<OpWeaveRunnerHost?> s_defaultRunnerHost =
             DefaultRunnerHost;
         private static readonly Func<RunApprovalDetail, bool> s_defaultConfirmAskEffects =
@@ -118,19 +115,6 @@ namespace OpWeave.LegacyEditor
             RunnerHost = s_defaultRunnerHost;
             ConfirmAskEffects = s_defaultConfirmAskEffects;
             OpenRunViewerCommand = s_defaultOpenRunViewerCommand;
-        }
-
-        /// <summary>The mutable static seam occupancy inspectability half of the lane's isolation contract.</summary>
-        internal static IReadOnlyDictionary<string, int> ExecutionSeamOccupancy()
-        {
-            return new Dictionary<string, int>(StringComparer.Ordinal)
-            {
-                ["RunnerHost"] = ReferenceEquals(RunnerHost, s_defaultRunnerHost) ? 0 : 1,
-                ["ConfirmAskEffects"] = ReferenceEquals(
-                    ConfirmAskEffects, s_defaultConfirmAskEffects) ? 0 : 1,
-                ["OpenRunViewerCommand"] = ReferenceEquals(
-                    OpenRunViewerCommand, s_defaultOpenRunViewerCommand) ? 0 : 1,
-            };
         }
 
         /// <summary>
@@ -182,7 +166,8 @@ namespace OpWeave.LegacyEditor
                     "Dry Run: no workflow document is open.",
                     Array.Empty<Diagnostic>());
             }
-            var outcome = LegacyLiveValidation.Compile(document, ValidationMode.DryRun);
+            var outcome = LegacyLiveValidation.Compile(
+                document, ValidationMode.DryRun, DocumentValidation.NoInputs);
             if (outcome.EnvironmentUnavailable || outcome.RegistryUnavailable)
             {
                 return RunnerNotReady("Dry Run", outcome.Diagnostics);
@@ -238,7 +223,8 @@ namespace OpWeave.LegacyEditor
                     "Run could not start: the OpWeave runner is not installed in this Editor.",
                     Array.Empty<Diagnostic>());
             }
-            var outcome = LegacyLiveValidation.Compile(document, ValidationMode.Static);
+            var outcome = LegacyLiveValidation.Compile(
+                document, ValidationMode.Static, DocumentValidation.NoInputs);
             if (outcome.EnvironmentUnavailable || outcome.RegistryUnavailable)
             {
                 return RunnerNotReady("Run", outcome.Diagnostics);

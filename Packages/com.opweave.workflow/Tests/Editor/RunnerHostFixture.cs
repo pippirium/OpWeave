@@ -81,12 +81,13 @@ namespace OpWeave.UnityAdapter.Tests
         // The non-interactive-Editor flag the approval gate and service read —
         // the batchmode fixtures of T-W3.4-02 toggle it.
         internal bool IsBatchMode;
-        // The deterministic Tick-budget timer a suite may inject — the
-        // T-W3.5-01 Run Viewer fixture sets it so a slow Editor-side step
-        // can no longer spend the real stopwatch's 50 ms budget and leave
-        // a Plan step unstarted in the same Tick (the Issue #323 class of
-        // timing defect). Null keeps the production StopwatchMonotonicTimer.
-        internal Func<IMonotonicTimer>? MonotonicTimerFactory;
+        // The Tick-budget timer. The default never advances: with the
+        // production stopwatch a slow Editor-side step (or a loaded host)
+        // spends the 50 ms budget and leaves the next Plan step unstarted
+        // in the same Tick (the Issue #323 class of timing defect). The
+        // budget itself is covered by the Core RunLoopTests.
+        internal Func<IMonotonicTimer> MonotonicTimerFactory =
+            () => new ZeroMonotonicTimer();
         // Reload acceptance tests that compile through the production/live provenance
         // must recover against the same live SG-11 capture; hand-built fixture Plans
         // keep the deterministic default below.
@@ -650,6 +651,11 @@ namespace OpWeave.UnityAdapter.Tests
             public void Cancel(StepContext ctx)
             {
             }
+        }
+
+        private sealed class ZeroMonotonicTimer : IMonotonicTimer
+        {
+            public TimeSpan Elapsed => TimeSpan.Zero;
         }
     }
 

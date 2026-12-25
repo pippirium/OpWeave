@@ -29,7 +29,7 @@ using UnityEditor.SceneManagement;
 namespace OpWeave.UnityAdapter.Tests
 {
     /// <summary>
-    /// The standard-catalog inventory: the 36 §I Operations discovered by
+    /// The standard-catalog inventory: the 37 §I Operations discovered by
     /// reflection, checked row by row against the SPEC-declared idempotency
     /// and the §F5 fail-closed rules a table of per-Operation tests cannot
     /// see.
@@ -39,14 +39,15 @@ namespace OpWeave.UnityAdapter.Tests
         // The SPEC §I standard catalog as the test's expected table:
         // operation id → (execution mode, Undo support, idempotency) as the
         // §I row declares them (every row is version 1). Twenty
-        // Reconcilable rows per §F5's table; the remaining sixteen are
-        // Idempotent. The "wait condition" column of §I.4's Waitable rows
+        // Reconcilable rows per §F5's table; core.subworkflow is Unsafe and
+        // the remaining sixteen are Idempotent. The "wait condition" column of §I.4's Waitable rows
         // is behavioral, covered by the AT-F07 matrix's suspended-step
         // cases rather than asserted here.
         private static readonly (string Id, ExecutionMode Mode, UndoSupport Undo, Idempotency Expected)[] s_catalog =
         {
             // §I.1 Core/Scene/GameObject
             ("core.start", ExecutionMode.Immediate, UndoSupport.None, Idempotency.Idempotent),
+            ("core.subworkflow", ExecutionMode.Immediate, UndoSupport.None, Idempotency.Unsafe),
             ("unity.scene.open", ExecutionMode.Immediate, UndoSupport.None, Idempotency.Idempotent),
             ("unity.scene.create", ExecutionMode.Immediate, UndoSupport.None, Idempotency.Reconcilable),
             ("unity.scene.save", ExecutionMode.Immediate, UndoSupport.None, Idempotency.Idempotent),
@@ -126,7 +127,7 @@ namespace OpWeave.UnityAdapter.Tests
                 Assert.That(s_catalog.Any(row => row.Id == id), Is.True,
                     $"The standard assembly implements '{id}', which no §I row declares.");
             }
-            Assert.That(actual.Count, Is.EqualTo(36));
+            Assert.That(actual.Count, Is.EqualTo(37));
         }
 
         // A Reconcilable row whose Reconcile is OperationBase's inherited
@@ -156,7 +157,8 @@ namespace OpWeave.UnityAdapter.Tests
 
         // §F5's fail-closed rule at the catalog level: an unreadable
         // evidence row must yield Unknown from every Reconcilable Operation,
-        // and no Idempotent Operation may ever report Completed either.
+        // and no Idempotent or Unsafe Operation may ever report Completed
+        // either.
         // (core.start implements IOperation directly and throws
         // NotSupportedException — the runner never reconciles an Idempotent
         // step, and a thrown misuse is fail-closed too.)

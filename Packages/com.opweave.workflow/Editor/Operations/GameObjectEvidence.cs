@@ -281,25 +281,6 @@ namespace OpWeave.Operations
             return true;
         }
 
-        /// <summary>
-        /// Whether a live child already appears in the snapshot list — matched
-        /// by session handle, the session-stable identity.
-        /// </summary>
-        internal static bool IsSnapshotChild(JToken? snapshotChildren, GameObject live)
-        {
-            if (snapshotChildren is JArray recorded)
-            {
-                foreach (var entry in recorded)
-                {
-                    if (HandleOf(entry) is { } raw && raw == SessionHandle.RawOf(live))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
         /// <summary>The ordered component class names of a GameObject — the
         /// "primitive の構成" half of the create row's content check.</summary>
         internal static string[] ComponentNames(GameObject go)

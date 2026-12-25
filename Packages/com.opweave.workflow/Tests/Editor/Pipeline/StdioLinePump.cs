@@ -69,13 +69,8 @@ namespace OpWeave.Pipeline.Tests
         internal bool TryDequeue(out string? line) =>
             _lines.TryDequeue(out line);
 
-        // The reader reached the stream's end (or died on it): every
-        // byte the child wrote is either already queued or
-        // unrecoverable — no further line can appear.
-        internal bool Eof => _eof;
-
-        // Eof AND the queue empty — the capture is complete and can be
-        // inspected.
+        // The reader ended AND the queue is empty — the capture is complete
+        // and can be inspected.
         internal bool Drained => _eof && _lines.IsEmpty;
 
         // The failure that ended the reader when it died instead of

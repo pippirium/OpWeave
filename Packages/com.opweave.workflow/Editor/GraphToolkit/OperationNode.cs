@@ -1,6 +1,9 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using OpWeave.Core.Compiler;
+using OpWeave.DocumentServices;
 using Unity.GraphToolkit.Editor;
 using UnityEngine;
 
@@ -16,15 +19,15 @@ namespace OpWeave.GraphToolkit
     /// class serves every Descriptor the Registry holds.
     /// </summary>
     /// <remarks>
-    /// <see cref="OnDefinePorts"/> builds the ports from the Registry
-    /// Descriptor found through <see cref="GraphToolkitRegistry"/>: one fixed
-    /// <see cref="OwControl"/> input <see cref="ControlInputName"/>, every
-    /// <c>Descriptor.Inputs</c> entry as an <see cref="OwValue"/> input, every
-    /// <c>Descriptor.ControlOutputs</c> name as an <see cref="OwControl"/>
-    /// output (<c>"next"</c> in v1, SPEC appendix N) and every
-    /// <c>Descriptor.Outputs</c> entry as an <see cref="OwValue"/> output. A
-    /// node whose Operation is absent from the Registry defines no ports —
-    /// the §H6.5 error display is layered on top by the graph window work.
+    /// <see cref="OnDefinePorts"/> builds one fixed <see cref="OwControl"/>
+    /// input <see cref="ControlInputName"/>, the inputs, control outputs
+    /// (<c>"next"</c> in v1, SPEC appendix N) and outputs of the effective
+    /// Descriptor, and a port for every other name the node stores
+    /// (<see cref="OperationPort"/>). The effective Descriptor is the Registry's,
+    /// or on <c>core.subworkflow</c> the one with the saved child's ports.
+    /// The stored names are what keeps a constant or a wire alive while its
+    /// port is not declared: before the first Registry snapshot, or when a child
+    /// or an Operation changed. <see cref="GraphPortRefresh"/> keeps them current.
     /// </remarks>
     [Serializable]
     public sealed class OperationNode : Node
@@ -58,28 +61,55 @@ namespace OpWeave.GraphToolkit
         /// </summary>
         [SerializeField] internal string importToken = "";
 
+        /// <summary>
+        /// The document names of this node's data inputs, control outputs and
+        /// data outputs at the last import or refresh. All are empty on an asset
+        /// saved before they existed and on a node nobody refreshed yet.
+        /// </summary>
+        [SerializeField, HideInInspector] internal List<string> inputNames = new List<string>();
+
+        /// <inheritdoc cref="inputNames"/>
+        [SerializeField, HideInInspector] internal List<string> controlOutputNames = new List<string>();
+
+        /// <inheritdoc cref="inputNames"/>
+        [SerializeField, HideInInspector] internal List<string> outputNames = new List<string>();
+
+        /// <summary>
+        /// The saved child's ports at the last import or refresh. Null on every
+        /// other Operation, and after a load, an undo or a reload until the
+        /// next refresh.
+        /// </summary>
+        [NonSerialized] internal ChildPorts? childPorts;
+
+        /// <summary>What the node says while its own policy has no effect (SPEC §D9).</summary>
+        internal const string PolicyNote =
+            "timeoutSeconds and maxAttempts on this node have no effect. " +
+            "Set them on the steps inside the child workflow.";
+
+        /// <summary><see cref="PolicyNote"/> in the width of a node header.</summary>
+        internal const string PolicyNoteTitle = "Timeout and retries here have no effect";
+
+        internal bool HasStoredNames =>
+            inputNames.Count != 0 || controlOutputNames.Count != 0 || outputNames.Count != 0;
+
         /// <inheritdoc/>
         protected override void OnDefinePorts(IPortDefinitionContext context)
         {
-            context.AddInputPort<OwControl>(ControlInputName).Build();
-            var descriptor = GraphToolkitRegistry.FindOperation(operationId, version);
-            if (descriptor is null)
+            foreach (var port in OperationPort.Of(this, childPorts))
             {
-                return;
+                port.AddTo(context);
             }
-            foreach (var input in descriptor.Inputs)
+            // The toolkit does not store these texts, so every definition sets them again.
+            if (operationId == SubworkflowBoundary.OperationId &&
+                GraphJsonConverter.HasPolicyValue(extrasJson))
             {
-                context.AddInputPort<OwValue>(input.Name)
-                    .WithConnectorUI(PortConnectorUI.Circle)
-                    .Build();
+                Subtitle = PolicyNoteTitle;
+                Tooltip = PolicyNote;
             }
-            foreach (var controlOutput in descriptor.ControlOutputs)
+            else if (Tooltip == PolicyNote)
             {
-                context.AddOutputPort<OwControl>(controlOutput).Build();
-            }
-            foreach (var output in descriptor.Outputs)
-            {
-                context.AddOutputPort<OwValue>(output.Name).Build();
+                Subtitle = null;
+                Tooltip = null;
             }
         }
     }

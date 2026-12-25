@@ -394,7 +394,7 @@ namespace OpWeave.UnityAdapter.Tests
         // run_resumed for a Run that was never suspended — and starts
         // once under its own gate.
         private static void AssertGenericResumed(
-            string root, string key, string runId, bool waitable,
+            string root, string runId, bool waitable,
             bool reattached, string because)
         {
             if (reattached)
@@ -526,7 +526,7 @@ namespace OpWeave.UnityAdapter.Tests
             else
             {
                 AssertGenericResumed(
-                    root, key, runId, Waitable(key),
+                    root, runId, Waitable(key),
                     reattached: fault == "preflight", key + " " + fault);
             }
         }

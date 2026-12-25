@@ -95,8 +95,6 @@ namespace OpWeave.UnityAdapter.Tests
             internal string LogPath = "";
             internal string JobDir = "";
             internal readonly StringBuilder Output = new StringBuilder();
-
-            internal bool Exited => Process.HasExited;
         }
 
         // ── Project cloning ─────────────────────────────────────────────
@@ -131,6 +129,15 @@ namespace OpWeave.UnityAdapter.Tests
                 Path.Combine(cloneProject, "Packages"), excluded);
             CopyDirectory(Path.Combine(sourceProject, "ProjectSettings"),
                 Path.Combine(cloneProject, "ProjectSettings"), excluded);
+            // The parent Editor holds its pinned Pipeline port, so the child
+            // must choose its own.
+            var pinnedPort = Path.Combine(
+                cloneProject, "ProjectSettings", "Packages",
+                "com.unity.pipeline", "EditorPipelineConfig.json");
+            if (File.Exists(pinnedPort))
+            {
+                File.Delete(pinnedPort);
+            }
             var sourcePackages = Path.Combine(sourceProject, "Packages");
             RewriteFileDependencies(
                 Path.Combine(cloneProject, "Packages", "manifest.json"), sourcePackages);
@@ -311,12 +318,16 @@ namespace OpWeave.UnityAdapter.Tests
             return child;
         }
 
-        /// <summary>The drained stdout/stderr tail, for failure messages.</summary>
+        /// <summary>The exit code and the drained stdout/stderr tail, for
+        /// failure messages.</summary>
         internal static string ChildOutput(EditorChild child)
         {
+            var ending = child.Process.HasExited
+                ? "<exit code " + child.Process.ExitCode + "> "
+                : "<still running> ";
             lock (child.Output)
             {
-                return child.Output.ToString();
+                return ending + child.Output;
             }
         }
 
@@ -365,6 +376,9 @@ namespace OpWeave.UnityAdapter.Tests
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
             {
+                // Taken before the read: a child may write the file and exit
+                // between the two.
+                var exited = watchedProcess is not null && watchedProcess.HasExited;
                 try
                 {
                     if (File.Exists(path))
@@ -380,7 +394,7 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     // Not readable yet — the writer still holds it.
                 }
-                if (watchedProcess is not null && watchedProcess.HasExited)
+                if (exited)
                 {
                     // The writer is gone: the marker can never arrive.
                     // The caller's own evidence path (fatal.txt, the

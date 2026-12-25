@@ -186,26 +186,30 @@ namespace OpWeave.UnityAdapter.Tests
         // orderly way so lock.json empties BEFORE the handle frees; then
         // both hand-off records drop. Nothing is possible while a live owner
         // elsewhere holds the store: the probe stays and is reported.
-        private static void ReleaseLeakedState()
+        private static void ReleaseLeakedState(string storeRoot)
         {
-            var obtained = RunLockHandoff.TryObtain(StoreRoot);
+            var obtained = RunLockHandoff.TryObtain(storeRoot);
             if (!obtained.Ok || obtained.Value is not { } held)
             {
                 Crumb("the probe Run Store is excluded elsewhere: " +
                     Describe(obtained.Diagnostics));
-                RunLockHandoff.Clear(StoreRoot);
+                RunLockHandoff.Clear(storeRoot);
                 return;
             }
             if (!held.Release().Ok)
             {
                 held.Dispose();
             }
-            RunLockHandoff.Clear(StoreRoot);
+            RunLockHandoff.Clear(storeRoot);
         }
 
         private static bool CleanupArtifacts()
         {
-            ReleaseLeakedState();
+            ReleaseLeakedState(StoreRoot);
+            foreach (var row in s_linkedRows)
+            {
+                ReleaseLeakedState(LinkedRunFixture.StoreOf(LinkedDir(row)));
+            }
             // Drop any §G4 compile-wait capture window a failed phase left
             // open — the full reset an Editor restart would have been.
             CompileErrorCapture.Clear();
@@ -1048,6 +1052,183 @@ namespace OpWeave.UnityAdapter.Tests
                     ("create", "wait"), ("wait", "find")));
         }
 
+        // ── SPEC §0.6 SG-06: workflow inputs of a step after the reload ──
+
+        [UnityTest]
+        [Timeout(240000)]
+        public IEnumerator StandardStepReadsItsWorkflowInputsAfterTheRealReload()
+        {
+            var before = BoundInputsPhase();
+            Crumb("phase-1 ok=" + before.Ok + " failure=" + before.Failure);
+            Assert.That(before.Ok, Is.True, "pre-reload phase failed: " + before.Failure);
+
+            for (var leg = 0; leg <= MaxReDriveLegs; leg++)
+            {
+                yield return new RecompileScripts();
+                var guard = 0;
+                while (DomainSentinelAlive && guard++ < 10000)
+                {
+                    yield return null;
+                }
+                Assert.IsFalse(DomainSentinelAlive,
+                    "the probe compile did not produce a domain reload");
+
+                if (ProbeWrittenThisSession() || leg == MaxReDriveLegs)
+                {
+                    break;
+                }
+                Crumb("stale-resume re-drive leg=" + (leg + 1));
+                CleanupArtifacts();
+                var redrive = BoundInputsPhase();
+                Assert.That(redrive.Ok, Is.True,
+                    "re-driven pre-reload phase failed: " + redrive.Failure);
+            }
+
+            BoundInputsPhaseAfter();
+        }
+
+        // hold -> unity.gameobject.create, whose ports read two execution inputs,
+        // a declared default and an optional input nobody supplied.
+        private static string AcceptBoundInputs(RunnerHostFixture fixture, JObject holder)
+        {
+            var workflow = JObject.Parse(@"{
+                'schemaVersion': '1.0',
+                'id': 'example.resume.reload',
+                'inputs': [
+                    { 'id': 'title', 'type': 'core.String', 'required': true },
+                    { 'id': 'holder', 'type': 'unity.GameObjectRef', 'required': true },
+                    { 'id': 'spot', 'type': 'unity.Vector3', 'required': false,
+                      'default': { 'x': 1, 'y': 2, 'z': 3 } },
+                    { 'id': 'shape', 'type': 'core.String', 'required': false }
+                ],
+                'nodes': [
+                    { 'id': 'start', 'operation': 'core.start', 'version': 1 },
+                    { 'id': 'hold', 'version': 1 },
+                    { 'id': 'create', 'operation': 'unity.gameobject.create', 'version': 1 }
+                ],
+                'controlEdges': [
+                    { 'from': 'start', 'to': 'hold' },
+                    { 'from': 'hold', 'to': 'create' }
+                ],
+                'inputBindings': [
+                    { 'fromInput': 'title', 'to': { 'node': 'create', 'port': 'name' } },
+                    { 'fromInput': 'holder', 'to': { 'node': 'create', 'port': 'parent' } },
+                    { 'fromInput': 'spot', 'to': { 'node': 'create', 'port': 'position' } },
+                    { 'fromInput': 'shape', 'to': { 'node': 'create', 'port': 'primitive' } }
+                ]
+            }");
+            workflow["nodes"]![1]!["operation"] = HoldOp;
+            workflow["nodes"]![1]!["parameters"] = new JObject { ["flag"] = ReleaseFlag };
+            var doc = WorkflowSerializer.Read(workflow.ToString()).Value!;
+
+            var report = Compile(fixture, doc, JsonValue.From(
+                new JObject { ["title"] = "Bound", ["holder"] = holder }));
+            Assert.IsTrue(report.Ok, Describe(report.Errors));
+            return Accept(fixture, report.Plan!, doc);
+        }
+
+        private static PhaseResult BoundInputsPhase()
+        {
+            RunnerHostFixture? fixture = null;
+            try
+            {
+                fixture = BoundInputsFixture();
+                fixture.Install();
+                _ = new GameObject(TargetName);
+                var runId = AcceptBoundInputs(fixture, new JObject
+                {
+                    ["kind"] = "gameObject",
+                    ["path"] = "/" + TargetName,
+                });
+                Tick(fixture);
+                Assert.IsTrue(
+                    RunnerHostFixture.JournalHas(StoreRoot, runId, "\"type\":\"step_waiting\""),
+                    "the Run did not wait: " + string.Join(" | ", Lines(runId)));
+                WriteState(runId);
+                ArmReload();
+                return PhaseResult.Pass();
+            }
+            catch (Exception e)
+            {
+                fixture?.Dispose();
+                return PhaseResult.Fail("phase-1 threw " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static void BoundInputsPhaseAfter()
+        {
+            var runId = ReadState()[0];
+            using var fixture = BoundInputsFixture();
+            fixture.Editor.IsCompiling = EditorApplication.isCompiling;
+            Assert.IsTrue(Recover(fixture).ExclusionHeld);
+
+            File.WriteAllText(ReleaseFlag, "released", s_utf8);
+            RunUntilTerminal(fixture, runId);
+
+            var holder = GameObject.Find(TargetName).transform;
+            Assert.AreEqual(1, holder.childCount);
+            var created = holder.GetChild(0);
+            Assert.AreEqual("Bound", created.name);
+            Assert.AreEqual(new Vector3(1, 2, 3), created.localPosition);
+            Assert.IsNull(created.GetComponent<MeshFilter>(), "no shape was supplied");
+        }
+
+        // SPEC §F4 item 4: the Editor restarts while the Run is still queued (each
+        // fixture is one Editor session), and the new session gave the old handle
+        // to another object.
+        [TestCase(true, RunState.Succeeded)]
+        [TestCase(false, RunState.Failed)]
+        public void QueuedRunDropsTheRefHandleOfTheClosedEditor(bool hasPath, RunState expected)
+        {
+            var target = new GameObject(TargetName);
+            var stranger = new GameObject(TargetName + "Stranger");
+            try
+            {
+                var holder = new JObject
+                {
+                    ["kind"] = "gameObject",
+                    ["handle"] = SessionHandle.Write(stranger),
+                };
+                if (hasPath)
+                {
+                    holder["path"] = "/" + TargetName;
+                }
+                string runId;
+                using (var closed = BoundInputsFixture())
+                {
+                    runId = AcceptBoundInputs(closed, holder);
+                }
+                File.WriteAllText(ReleaseFlag, "released", s_utf8);
+
+                using var fixture = BoundInputsFixture();
+                Recover(fixture);
+                for (var i = 0; i < 4; i++)
+                {
+                    Tick(fixture);
+                }
+
+                Assert.AreEqual(0, stranger.transform.childCount, "the step used another object");
+                Assert.AreEqual(
+                    expected, fixture.Host.Coordinator.StateOf(runId),
+                    string.Join(" | ", Lines(runId)));
+                Assert.AreEqual(hasPath ? 1 : 0, target.transform.childCount);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(stranger);
+            }
+        }
+
+        private static RunnerHostFixture BoundInputsFixture() =>
+            new RunnerHostFixture(StoreRoot)
+            {
+                CaptureEnvironment = UnityEnvironmentSnapshot.Capture,
+                SnapshotOverride = ProbeSnapshot(
+                    (new StartOperation(), OperationOrigin.Standard),
+                    (new FlagWaitableOperation(HoldOp), OperationOrigin.Custom),
+                    (new GameObjectCreateOperation(), OperationOrigin.Standard)),
+            };
+
         // ── SPEC §F5 across a real reload: started-only Completed ────────
 
         [UnityTest]
@@ -1386,6 +1567,16 @@ namespace OpWeave.UnityAdapter.Tests
                 throw new NotSupportedException("the fixture context resolves nothing");
         }
 
+        private static ValidationReport Compile(
+            RunnerHostFixture fixture, WorkflowDocument doc, JsonValue? inputs = null) =>
+            new WorkflowCompiler(
+                    fixture.Snapshot(),
+                    (nodeId, parameters) => new ProbeStaticContext(nodeId, parameters),
+                    fixture.Probe,
+                    UnityPlanProvenance.Capture(IntegrityLevel.Weak, s_typeProviders))
+                .Validate(new ValidationRequest(
+                    doc, inputs, ValidationMode.Static, ActorKind.Agent));
+
         [UnityTest]
         [Timeout(240000)]
         public IEnumerator StartedOnlyCustomOperationReconcilesAcrossTheRealReload()
@@ -1446,15 +1637,7 @@ namespace OpWeave.UnityAdapter.Tests
                 fixture.Install();
 
                 var doc = CustomWorkflowDoc();
-                var report = new WorkflowCompiler(
-                        snapshot,
-                        (nodeId, parameters) =>
-                            new ProbeStaticContext(nodeId, parameters),
-                        fixture.Probe,
-                        UnityPlanProvenance.Capture(
-                            IntegrityLevel.Weak, s_typeProviders))
-                    .Validate(new ValidationRequest(
-                        doc, null, ValidationMode.Static, ActorKind.Agent));
+                var report = Compile(fixture, doc);
                 if (!report.Ok || report.Plan is null)
                 {
                     var errors = string.Join("; ", report.Errors.Select(
@@ -1575,6 +1758,152 @@ namespace OpWeave.UnityAdapter.Tests
             {
                 fixture?.Dispose();
                 return PhaseResult.Fail("phase-2 threw " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        // ── SPEC §D9 item 11: a linked Run across a real reload ─────────────
+
+        // One reload interrupts four Runs of the same linked workflow, each with
+        // its own Run Store. "waiting" is untouched: the second child waits. The
+        // other journals are cut back to the start of the second child's write,
+        // whose line is still there, is there with foreign content, or is not.
+        private static readonly string[] s_linkedRows =
+        {
+            "waiting", "applied", "tampered", "unapplied",
+        };
+
+        private static string LinkedDir(string row) =>
+            Path.Combine(ProbeDir, "linked-reload-" + row);
+
+        [UnityTest]
+        [Timeout(240000)]
+        public IEnumerator LinkedRunKeepsItsPlanAndItsChildStepsAcrossTheRealReload()
+        {
+            var before = LinkedPhase();
+            Crumb("phase-1 ok=" + before.Ok + " failure=" + before.Failure);
+            Assert.That(before.Ok, Is.True, "pre-reload phase failed: " + before.Failure);
+
+            for (var leg = 0; leg <= MaxReDriveLegs; leg++)
+            {
+                yield return new RecompileScripts();
+                var guard = 0;
+                while (DomainSentinelAlive && guard++ < 10000)
+                {
+                    yield return null;
+                }
+                Assert.IsFalse(DomainSentinelAlive,
+                    "the probe compile did not produce a domain reload");
+
+                if (ProbeWrittenThisSession() || leg == MaxReDriveLegs)
+                {
+                    break;
+                }
+                Crumb("stale-resume re-drive leg=" + (leg + 1));
+                CleanupArtifacts();
+                var redrive = LinkedPhase();
+                Assert.That(redrive.Ok, Is.True,
+                    "re-driven pre-reload phase failed: " + redrive.Failure);
+            }
+
+            LinkedPhaseAfter();
+        }
+
+        private static PhaseResult LinkedPhase()
+        {
+            var fixtures = new List<RunnerHostFixture>();
+            try
+            {
+                LinkedRunFixture.WriteChildren(ProjectRoot, ProbeAssetFolder);
+                var runIds = new List<string>();
+                foreach (var row in s_linkedRows)
+                {
+                    var directory = LinkedDir(row);
+                    var store = LinkedRunFixture.StoreOf(directory);
+                    var fixture = new RunnerHostFixture(store);
+                    fixtures.Add(fixture);
+                    LinkedRunFixture.Register(fixture, directory);
+                    fixture.Install();
+                    var (parent, plan) = LinkedRunFixture.Compile(fixture, ProbeAssetFolder);
+                    var runId = Accept(fixture, plan, parent);
+                    runIds.Add(runId);
+                    for (var i = 0; i < 8 && !RunnerHostFixture.JournalHas(
+                        store, runId, "\"type\":\"step_waiting\""); i++)
+                    {
+                        Tick(fixture);
+                    }
+                    if (row != "waiting")
+                    {
+                        // No update tick may write past the cut.
+                        fixture.Host.Uninstall();
+                        var lines = RunnerHostFixture.JournalLines(store, runId);
+                        var started = Array.FindIndex(lines, line =>
+                            line.Contains("\"type\":\"step_started\"") &&
+                            line.Contains("\"step\":" + LinkedRunFixture.ChildWriteStep));
+                        File.WriteAllText(
+                            RunnerHostFixture.JournalPath(store, runId),
+                            string.Join("\n", lines.Take(started + 1)) + "\n", s_utf8);
+                    }
+                    if (row == "tampered")
+                    {
+                        File.AppendAllText(LinkedRunFixture.EffectsFile(directory), "foreign\n");
+                    }
+                    else if (row == "unapplied")
+                    {
+                        File.WriteAllText(LinkedRunFixture.EffectsFile(directory), "parent\n");
+                    }
+                    LinkedRunFixture.KeepInterrupted(directory, runId);
+                }
+                LinkedRunFixture.ChangeChildren(ProjectRoot, ProbeAssetFolder);
+                WriteState(runIds.ToArray());
+                ArmReload();
+                return PhaseResult.Pass();
+            }
+            catch (Exception e)
+            {
+                foreach (var fixture in fixtures)
+                {
+                    fixture.Dispose();
+                }
+                return PhaseResult.Fail("phase-1 threw " + e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static void LinkedPhaseAfter()
+        {
+            var runIds = ReadState();
+            foreach (var row in s_linkedRows)
+            {
+                var directory = LinkedDir(row);
+                using (var fixture = new RunnerHostFixture(LinkedRunFixture.StoreOf(directory)))
+                {
+                    LinkedRunFixture.Register(fixture, directory);
+                    fixture.Editor.IsCompiling = EditorApplication.isCompiling;
+                    // Reading the children now would stop the Run.
+                    Assert.AreEqual(
+                        new[] { "OW-VAL-016" },
+                        LinkedRunFixture.Validate(fixture, ProbeAssetFolder)
+                            .Report.Errors.Select(d => d.Code));
+                    Assert.IsTrue(Recover(fixture).ExclusionHeld, row);
+                    File.WriteAllText(LinkedRunFixture.GateFile(directory), "go", s_utf8);
+                    for (var tick = 0; tick < 5; tick++)
+                    {
+                        Tick(fixture);
+                    }
+                }
+                LinkedRunFixture.KeepRecovered(directory);
+            }
+            for (var i = 0; i < s_linkedRows.Length; i++)
+            {
+                var (journal, effects) = s_linkedRows[i] switch
+                {
+                    "waiting" => (LinkedRunFixture.WaitContinued, LinkedRunFixture.AllEffects),
+                    "applied" => (LinkedRunFixture.Adopted, LinkedRunFixture.AllEffects),
+                    "tampered" => (
+                        LinkedRunFixture.LeftForReview, "parent\nparent+child\nforeign\n"),
+                    _ => (LinkedRunFixture.RunAgain, LinkedRunFixture.AllEffects),
+                };
+                LinkedRunFixture.AssertRecovered(
+                    LinkedDir(s_linkedRows[i]), runIds[i], journal, effects);
             }
         }
 

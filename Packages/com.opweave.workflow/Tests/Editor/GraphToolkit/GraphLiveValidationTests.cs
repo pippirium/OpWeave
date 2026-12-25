@@ -286,7 +286,7 @@ namespace OpWeave.UnityAdapter.Tests
             // R1 (r5): retain the PRODUCTION trigger end-to-end — the
             // real delayCall scheduler pump, the real editor clock, and
             // the production DefaultRequestProcessing that — finding no
-            // view to consume its empty-undo-record poke — issues the
+            // view to consume its poke — issues the
             // identical GraphProcessingHelper.ProcessGraph call a
             // GraphViewEditorWindow would.  Nothing in the debounce →
             // poke → processing → callback → emit chain is substituted:

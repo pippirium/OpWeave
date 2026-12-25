@@ -19,10 +19,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpWeave.Core;
+using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
 using OpWeave.Core.Registry;
+using OpWeave.DocumentServices;
 using UnityEditor.Experimental.GraphView;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -59,6 +61,8 @@ namespace OpWeave.LegacyEditor
             new Color(0.92f, 0.72f, 0.25f);
         private static readonly Color DataPortColor =
             new Color(0.45f, 0.75f, 0.95f);
+        private static readonly Color ProblemColor =
+            new Color(0.95f, 0.45f, 0.35f);
 
         /// <summary>The kind of document member a port belongs to — the drag-filter key of §H9 仕様 6.</summary>
         internal enum PortKind
@@ -189,9 +193,10 @@ namespace OpWeave.LegacyEditor
         /// Rebuilds the whole projection from
         /// <paramref name="document"/> — the document's nodes become
         /// elements whose ports come from the registry
-        /// <paramref name="snapshot"/> descriptor (plus the ports the
-        /// document's edges and bindings imply, so content the registry
-        /// does not describe still renders), its edges become connected
+        /// <paramref name="snapshot"/> descriptor — for a subworkflow node
+        /// from its saved child in <paramref name="childPorts"/> — (plus the
+        /// ports the document's edges and bindings imply, so content neither
+        /// describes still renders), its edges become connected
         /// <see cref="Edge"/>s, its layout positions the elements and its
         /// inputs, inputBindings, outputs and layout.notes are shown
         /// read-only (SPEC §H9 仕様 11). Edges whose endpoint node is
@@ -201,7 +206,8 @@ namespace OpWeave.LegacyEditor
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
         internal IReadOnlyList<string> Rebuild(
-            WorkflowDocument document, RegistrySnapshot? snapshot)
+            WorkflowDocument document, RegistrySnapshot? snapshot,
+            IReadOnlyDictionary<NodeModel, ChildPorts>? childPorts = null)
         {
             if (document is null)
             {
@@ -226,9 +232,11 @@ namespace OpWeave.LegacyEditor
 
             foreach (var model in document.Nodes)
             {
-                var descriptor =
+                ChildPorts? child = null;
+                childPorts?.TryGetValue(model, out child);
+                var descriptor = child?.Descriptor ??
                     snapshot?.Find(model.Operation, model.Version)?.Descriptor;
-                var element = new LegacyGraphNode(this, model, descriptor);
+                var element = new LegacyGraphNode(this, model, descriptor, child);
                 AddElement(element);
                 var id = model.Id;
                 if (id.Length == 0)
@@ -866,7 +874,14 @@ namespace OpWeave.LegacyEditor
         /// </summary>
         internal sealed class LegacyGraphNode : Node
         {
+            private const string PolicyNote =
+                "timeoutSeconds and maxAttempts on this node have no effect. " +
+                "Set them on the steps inside the child workflow.";
+
             private readonly LegacyGraphView _owner;
+
+            // Set for a subworkflow node only.
+            private readonly ChildPorts? _child;
             private readonly Dictionary<string, Port> _dataInputs =
                 new Dictionary<string, Port>(StringComparer.Ordinal);
             private readonly Dictionary<string, Port> _dataOutputs =
@@ -877,14 +892,14 @@ namespace OpWeave.LegacyEditor
             private readonly Label _stepState;
             private bool _badgeVisible;
             private bool _stepStateVisible;
-            private IReadOnlyList<Diagnostic> _diagnostics =
-                Array.Empty<Diagnostic>();
 
             internal LegacyGraphNode(
                 LegacyGraphView owner,
-                NodeModel model, OperationDescriptor? descriptor)
+                NodeModel model, OperationDescriptor? descriptor,
+                ChildPorts? child)
             {
                 _owner = owner;
+                _child = child;
                 Model = model;
                 Descriptor = descriptor;
                 title = model.Label ??
@@ -907,16 +922,32 @@ namespace OpWeave.LegacyEditor
                     }
                     foreach (var port in descriptor.Inputs)
                     {
-                        _dataInputs[port.Name] = AddPort(
-                            port.Name, Direction.Input, DataPortColor,
-                            new PortTag(PortKind.Data, false));
+                        _dataInputs[port.Name] =
+                            AddDeclaredPort(port, Direction.Input);
                     }
                     foreach (var port in descriptor.Outputs)
                     {
-                        _dataOutputs[port.Name] = AddPort(
-                            port.Name, Direction.Output, DataPortColor,
-                            new PortTag(PortKind.Data, false));
+                        _dataOutputs[port.Name] =
+                            AddDeclaredPort(port, Direction.Output);
                     }
+                }
+                if (child is not null)
+                {
+                    // An edge or a binding asks for its port itself. A value
+                    // does not, and the child may no longer have its port.
+                    foreach (var name in model.Parameters.Keys)
+                    {
+                        DataPortFor(name, Direction.Input);
+                    }
+                }
+                if (model.Operation == SubworkflowBoundary.OperationId &&
+                    model.Policy is { TimeoutSeconds: not null } or
+                        { MaxAttempts: not null })
+                {
+                    mainContainer.Add(new HelpBox(PolicyNote, HelpBoxMessageType.Info)
+                    {
+                        style = { maxWidth = 280f },
+                    });
                 }
                 titleContainer.Add(new Label(
                     model.Operation + " v" + model.Version));
@@ -924,7 +955,7 @@ namespace OpWeave.LegacyEditor
                 {
                     style =
                     {
-                        color = new StyleColor(new Color(0.95f, 0.45f, 0.35f)),
+                        color = new StyleColor(ProblemColor),
                         unityFontStyleAndWeight = FontStyle.Bold,
                         display = DisplayStyle.None,
                     },
@@ -947,7 +978,11 @@ namespace OpWeave.LegacyEditor
             /// <summary>The document node this element renders.</summary>
             internal NodeModel Model { get; }
 
-            /// <summary>The registry descriptor its ports came from (null for an unregistered Operation).</summary>
+            /// <summary>
+            /// What declares the ports of this element: the registered
+            /// Descriptor, on a subworkflow node with the ports of its saved
+            /// child. Null while the Operation is not registered.
+            /// </summary>
             internal OperationDescriptor? Descriptor { get; }
 
             /// <summary>The document node id.</summary>
@@ -957,9 +992,6 @@ namespace OpWeave.LegacyEditor
 
             /// <summary>The badge's current text — null while the node carries no diagnostics.</summary>
             internal string? BadgeText => _badgeVisible ? _badge.text : null;
-
-            /// <summary>The diagnostics the last publish attached to this node.</summary>
-            internal IReadOnlyList<Diagnostic> BadgeDiagnostics => _diagnostics;
 
             /// <summary>The execution-state pill's current text — null while the node carries none.</summary>
             internal string? StepStateText => _stepStateVisible ? _stepState.text : null;
@@ -1007,11 +1039,61 @@ namespace OpWeave.LegacyEditor
                 if (!ports.TryGetValue(name, out var port))
                 {
                     port = AddPort(
-                        name, direction, DataPortColor,
+                        name, direction,
+                        _child is null ? DataPortColor : ProblemColor,
                         new PortTag(PortKind.Data, false));
                     ports[name] = port;
+                    if (_child is not null)
+                    {
+                        port.tooltip = _child.ChildResolved
+                            ? "The child workflow has no port with this name. " +
+                              "What uses it is kept until you remove it."
+                            : "The child workflow is missing or not valid, so its " +
+                              "ports are unknown. What uses this port is kept.";
+                        AddCaption(
+                            port,
+                            _child.ChildResolved ? "not in child" : "child not usable")
+                            .style.color = new StyleColor(ProblemColor);
+                    }
                 }
                 return port;
+            }
+
+            // A port the Descriptor or the saved child declares. Its type,
+            // default and required flag are in the tooltip, and on a
+            // subworkflow node also beside the name: the graph does not show
+            // the child they come from.
+            private Port AddDeclaredPort(PortDescriptor descriptor, Direction direction)
+            {
+                var port = AddPort(
+                    descriptor.Name, direction, DataPortColor,
+                    new PortTag(PortKind.Data, false));
+                port.tooltip = descriptor.Type +
+                    (descriptor.Default is { } fallback
+                        ? " = " + fallback.CanonicalText
+                        : "") +
+                    (descriptor.Required ? ", required" : "");
+                if (_child is not null)
+                {
+                    AddCaption(port, port.tooltip).style.opacity = 0.6f;
+                }
+                return port;
+            }
+
+            private static Label AddCaption(Port port, string text)
+            {
+                var caption = new Label(text)
+                {
+                    style =
+                    {
+                        maxWidth = 220f,
+                        overflow = Overflow.Hidden,
+                        textOverflow = TextOverflow.Ellipsis,
+                        whiteSpace = WhiteSpace.NoWrap,
+                    },
+                };
+                port.Add(caption);
+                return caption;
             }
 
             // The §H9 仕様 7 node badge: a one-line summary of the
@@ -1019,7 +1101,6 @@ namespace OpWeave.LegacyEditor
             // cleared when the published set names the node no more.
             internal void SetDiagnostics(IReadOnlyList<Diagnostic> diagnostics)
             {
-                _diagnostics = diagnostics;
                 if (diagnostics.Count == 0)
                 {
                     _badgeVisible = false;

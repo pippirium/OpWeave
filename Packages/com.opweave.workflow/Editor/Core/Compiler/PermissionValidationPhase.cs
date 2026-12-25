@@ -98,14 +98,14 @@ namespace OpWeave.Core.Compiler
             ReadOnlyCollections.CopyList(new[] { "Assets/" });
 
         private readonly RegistrySnapshot _snapshot;
-        private readonly Func<string, IReadOnlyDictionary<string, InputValue>, StaticContext> _staticContextFactory;
+        private readonly Func<string, IReadOnlyDictionary<string, InputValue>, OperationDescriptor, StaticContext> _staticContextFactory;
         private readonly Func<ActorKind, IPermissionPolicy> _policyFor;
         private readonly IStaticTypeProbe _typeProbe;
         private readonly IReadOnlyList<string> _allowedPaths;
 
         internal PermissionValidationPhase(
             RegistrySnapshot snapshot,
-            Func<string, IReadOnlyDictionary<string, InputValue>, StaticContext> staticContextFactory,
+            Func<string, IReadOnlyDictionary<string, InputValue>, OperationDescriptor, StaticContext> staticContextFactory,
             Func<ActorKind, IPermissionPolicy> policyFor,
             IStaticTypeProbe typeProbe,
             IReadOnlyList<string> allowedPaths)
@@ -167,6 +167,8 @@ namespace OpWeave.Core.Compiler
             {
                 fedPorts.Add(binding.To);
             }
+            // A Missing port has no value to check, not even its default.
+            fedPorts.UnionWith(context.ValuelessPorts);
 
             // SPEC §C4/§D6 item 1: the actual effects of every resolvable
             // node — the IEffectResolver's answer for the operations that
@@ -201,7 +203,7 @@ namespace OpWeave.Core.Compiler
             context.Effects = effectsByNode;
 
             CheckPermissions(context, ordered, active, nodeIndex, effectsByNode, descriptors);
-            CheckPaths(context, active, nodeIndex, fedPorts, descriptors);
+            CheckPaths(context, nodeIndex, fedPorts, descriptors);
             CheckPackageIds(context, nodeIndex, fedPorts, descriptors);
             CheckTypes(context, ordered, active, nodeIndex, fedPorts, effectsByNode, descriptors);
             CheckPrefabEdit(context, ordered, active, nodeIndex, effectsByNode);
@@ -252,7 +254,6 @@ namespace OpWeave.Core.Compiler
         // the runtime G1 check.
         private void CheckPaths(
             ValidationContext context,
-            ISet<string> active,
             IReadOnlyDictionary<string, int> nodeIndex,
             ISet<PortRef> fedPorts,
             IReadOnlyDictionary<string, OperationDescriptor> descriptors)
@@ -560,7 +561,8 @@ namespace OpWeave.Core.Compiler
             {
                 var resolved = resolver.ResolveEffects(
                     new StaticTypedContext(
-                        _staticContextFactory(node.Id, ParametersFor(context, node, descriptor)),
+                        _staticContextFactory(
+                            node.Id, ParametersFor(context, node, descriptor), descriptor),
                         StaticTypedContext.StaticTypesFor(context, node, descriptor)));
                 // A null return breaches the contract; fall back to the
                 // declared list rather than dropping the node's permissions.

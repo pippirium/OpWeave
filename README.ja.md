@@ -2,13 +2,14 @@
 
 [English](README.md)
 
-OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.4** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
+OpWeave は、Unity Editor 向けのワークフローエンジンです。型付きの操作(Operation)を検索してワークフロー文書に組み立て、コンパイル・逐次実行し、中断された実行を永続ジャーナルから復旧します。UPM パッケージ `com.opweave.workflow` バージョン **0.1.5** として配布し、ライセンスは [Apache License 2.0](LICENSE) です。
 
 ## Windows v1 の機能
 
 - **操作カタログ** — 組み込み・拡張の操作を、型・ポート互換性・宣言された副作用・タグ・提供元で検索。
 - **ビジュアルなワークフロー作成** — 両方の検証済みEditorで、document-native GraphViewエディタにより正準 `.opweave.json` ワークフローを編集。Unity 6000.5 以降では、制御フローとデータフローを分離した Graph Toolkit レーンも引き続き利用可能。
 - **正準ワークフロー文書** — **OpWeave > Save Graph JSON** で `.opweave.json` を明示的に書き出し。グラフアセットの保存が JSON を暗黙に書き換えることはありません。
+- **ワークフローからのワークフロー呼び出し** — `core.subworkflow` ノードで、プロジェクト内の保存済みワークフローを1段だけ呼び出し。呼び出し先の入出力が型付きポートになり、そのステップは呼び出し元の一部として実行されます。
 - **コンパイルと検証** — 型付きポート検査、宣言された副作用、承認要件、安定した planHash を備えた決定的なワークフローコンパイル。
 - **逐次実行** — 各操作が宣言する完了条件を待ちながら順に実行し、結果と診断(Diagnostic)を記録。
 - **復旧** — 永続 intent/ジャーナルにより、中断された保存や実行を、無断で失ったり重複させたりしない、レビュー可能な状態へ整合。
@@ -36,18 +37,19 @@ OpWeave は、Unity Editor 向けのワークフローエンジンです。型�
 3. 次を入力:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.5
    ```
 
 依存パッケージ(`com.unity.nuget.newtonsoft-json`、`com.unity.nuget.mono-cecil`)は Unity レジストリから自動的に解決されます。
 
 ### アップグレードと旧バージョンのインストール
 
-アップグレードするには、Git URL のタグを変更してパッケージを再インストールまたは更新してください。リリースタグは不変です。修正は既存タグの付け替えではなく、後続バージョンとして提供します。
+アップグレードするには、Git URL のタグを変更してパッケージを再インストールまたは更新してください。リリースタグは不変です。修正は既存タグの付け替えではなく、後続バージョンとして提供します。0.1.4 から更新する前に、下の「0.1.5 の変更」を読んでください。
 
-前回のリリースも次の URL でインストールできます。
+以前のリリースも次の URL でインストールできます。
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
@@ -68,6 +70,7 @@ https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1
 
 組み込みカタログは、Windows v1 の Unity Editor 操作群をカバーします。
 
+- 保存済みの別のワークフローの呼び出し(`core.subworkflow`)。
 - Scene・GameObject の作成、検索、階層、Transform、Component、プロパティ操作。
 - Prefab の作成、インスタンス化、contents 編集、オーバーライド、Unpack、保存。
 - Asset の作成、インポート、移動/コピー/削除、フォルダ、Material、ScriptableObject、スクリプトテンプレート操作。
@@ -111,6 +114,20 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 | `Editor/Testing` | テスト支援(テスト専用アセンブリ) |
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON スキーマ、サンプルワークフロー、テンプレート(Unity が無視するフォルダ) |
 | `Tests` | パッケージのテストアセンブリと、テスト専用の同梱プラグイン |
+
+## 0.1.5 の変更
+
+0.1.5 では、保存済みのワークフローを別のワークフローから呼び出せるようにし、入力の省略、Dry Run、再開した Run の動作を直しました。
+
+- `core.subworkflow` ノードを追加しました。プロジェクト内の保存済み `.opweave.json` を1段だけ呼び出します。呼び出し先の入出力が型付きポートになり、そのステップにはほかのステップと同じ権限・承認・Dry Run・取り消し・復旧の規則が適用されます。両方のグラフエディタでポートを表示・接続できます。
+- 省略したワークフロー入力に、宣言した既定値を使うようにしました。必須の値がない Run は、プロジェクトを変更する前に拒否します。
+- Dry Run が、Prefab の contents を開くステップとその中で動くステップ、許可されたパス内のアセットの検索・移動・削除を拒否しないようにしました。
+- スクリプトの再読み込みや Editor の再起動の後に続く Run が、ワークフロー入力の型を保つようにしました。
+- Graph Toolkit エディタの Undo・編集中の診断・早い読み込み、リンクされたフォルダを通した書き出し、拒否された Run と Setup Project のメッセージを直しました。
+
+**0.1.4 から更新する前に:** 未完了の Run は更新後に続行できないため、先に完了させるか取り消してください。0.1.4 の planHash は使えないため、ワークフローを検証し直してください。必須の入力がないワークフローは拒否されることがあります。省略した入力には既定値が使われるため、結果が変わることがあります。ファイルの移行は不要です。
+
+テスト結果、制限、詳細は [docs/releases/v0.1.5.md](docs/releases/v0.1.5.md) にあります。
 
 ## 0.1.4 の変更
 
@@ -164,7 +181,8 @@ Operation 実装は通常 `OperationBase` から派生し、`[OpWeaveOperation(i
 
 | バージョン | 状態 | 内容 |
 | --- | --- | --- |
-| 0.1.4 | 現在の公開リリース | 両検証Editorでのdocument-native GraphViewエディタ、Workflow I/O編集、永続ノード配置、document-scoped Undo/Redo |
+| 0.1.5 | 現在の公開リリース | 保存済みワークフローの呼び出し、入力の既定値と不足する値の事前拒否、Dry Run と再開の修正 |
+| 0.1.4 | 旧公開リリース | 両検証Editorでのdocument-native GraphViewエディタ、Workflow I/O編集、永続ノード配置、document-scoped Undo/Redo |
 | 0.1.3 | 旧公開リリース | Editor プロセス境界をまたぐ復旧の安全性、環境検証のフェイルクローズ、2つのEditorでの受入検証 |
 | 0.1.2 | 旧公開リリース | 安全な JSON 保存ロック、設定書き込み再試行、破棄オブジェクト/削除アセット修正、Prefab Unpack 証拠の安全性、不正 graph-carrier 診断、Unity 6000.0 互換性検証 |
 | 0.1.1 | 以前の公開リリース | Project Browser でのグラフ作成、Runner lock 引き継ぎ修正、Preflight 未確定入力修正、安定性・受入改善 |
@@ -178,10 +196,11 @@ OpWeave 自体のコードと文書は [Apache License, Version 2.0](LICENSE)。
 
 - **Windows のみ。** macOS / Linux 対応は v1 以降に先送り。それ以外の環境での動作は未サポートです。
 - **エディタ専用。** ランタイム/プレイヤー、ゲーム内ビジュアルスクリプティングは対象外です。
-- **v1 は逐次実行。** 分岐、ループ、並列実行、入れ子ワークフロー、再利用 Blueprint の実行は v1 の実行契約外です。
+- **v1 は逐次実行。** 分岐、ループ、並列実行、再利用 Blueprint の実行は v1 の実行契約外です。ワークフローは別のワークフローを呼び出せますが、呼び出された側がさらに別のワークフローを呼び出すことはできません。
+- **起動後の操作一覧。** Editor を誰も使っていない間、操作の一覧が使えないままになることがあります。準備ができるまで、検証と実行は拒否されます。公開前のテストでは、OpWeave のウィンドウを開くと使えるようになりました。
 - **人の承認境界。** 承認が必要な操作は人の判断で停止します。エージェントは自分自身の承認が必要な作業を承認できません。
 - 初期スコープは Unity Editor の編集操作。任意の C# コードの無制限実行は v1 の対象外です。
 
 ## 出所(Provenance)
 
-バージョン `0.1.4` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、受入済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。受入証跡は記録済みのマニフェストハッシュで識別)。`0.1.4` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。
+バージョン `0.1.5` は、[VERSION](VERSION) と [release-lock.json](release-lock.json) に記録された、テスト済みの Windows v1 開発リビジョンに対応します(ソース: 非公開の `pippirium/OpWeave-dev`。テスト結果は [docs/releases/v0.1.5.md](docs/releases/v0.1.5.md))。`0.1.5` は単一の不変プロダクトを識別し、修正はタグの付け替えではなく次のバージョンで提供します。

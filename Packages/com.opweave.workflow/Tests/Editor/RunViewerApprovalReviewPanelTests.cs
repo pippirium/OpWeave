@@ -72,10 +72,7 @@ namespace OpWeave.UnityAdapter.Tests
 
         private RunnerHostFixture NewFixture()
         {
-            var fixture = new RunnerHostFixture(_root)
-            {
-                MonotonicTimerFactory = () => new FakeMonotonicTimer(),
-            };
+            var fixture = new RunnerHostFixture(_root);
             _fixtures.Add(fixture);
             return fixture;
         }
@@ -257,15 +254,6 @@ namespace OpWeave.UnityAdapter.Tests
             var accepted = Accept(fixture, plan, AskDoc(WorkflowId));
             Assert.IsTrue(accepted.Ok, "accept failed: " + Describe(accepted.Diagnostics));
             return accepted;
-        }
-
-        // The deterministic Tick-budget timer — Elapsed never advances, so
-        // the RunLoop's BudgetExceeded never fires inside a Tick and no
-        // wall-clock cost can leave a Plan step unstarted (the Issue #323
-        // class of timing defect the other fixtures remove the same way).
-        private sealed class FakeMonotonicTimer : IMonotonicTimer
-        {
-            public TimeSpan Elapsed => TimeSpan.Zero;
         }
 
         // A Reconcilable step that fails retryably and never reconciles:

@@ -328,7 +328,7 @@ namespace OpWeave.UnityAdapter
                     MessageType.Warning);
                 if (GUILayout.Button("Replace operations whitelist with an empty list"))
                 {
-                    TryWhitelistEdit(document, () =>
+                    TryWhitelistEdit(() =>
                         document.SetWhitelistedOperations(
                             Array.Empty<OperationWhitelistEntry>()));
                 }
@@ -356,14 +356,14 @@ namespace OpWeave.UnityAdapter
                         "Entry " + i.ToString() + " packageId", packageId);
                     if (nextPackageId != packageId)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(item, "packageId", nextPackageId));
                     }
                     var nextAssemblyName = EditorGUILayout.TextField(
                         "Entry " + i.ToString() + " assemblyName", assemblyName);
                     if (nextAssemblyName != assemblyName)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(
                                 item, "assemblyName", nextAssemblyName));
                     }
@@ -371,7 +371,7 @@ namespace OpWeave.UnityAdapter
                         "Entry " + i.ToString() + " operationId", operationId);
                     if (nextOperationId != operationId)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(
                                 item, "operationId", nextOperationId));
                     }
@@ -379,7 +379,7 @@ namespace OpWeave.UnityAdapter
                         "Entry " + i.ToString() + " version", version);
                     if (nextVersion != version)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(item, "version", nextVersion));
                     }
                 }
@@ -410,7 +410,7 @@ namespace OpWeave.UnityAdapter
                     MessageType.Warning);
                 if (GUILayout.Button("Replace type provider whitelist with an empty list"))
                 {
-                    TryWhitelistEdit(document, () =>
+                    TryWhitelistEdit(() =>
                         document.SetWhitelistedTypeProviders(
                             Array.Empty<TypeProviderWhitelistEntry>()));
                 }
@@ -436,14 +436,14 @@ namespace OpWeave.UnityAdapter
                         "Provider " + i.ToString() + " packageId", packageId);
                     if (nextPackageId != packageId)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(item, "packageId", nextPackageId));
                     }
                     var nextProviderId = EditorGUILayout.TextField(
                         "Provider " + i.ToString() + " providerId", providerId);
                     if (nextProviderId != providerId)
                     {
-                        TryWhitelistEdit(document, () =>
+                        TryWhitelistEdit(() =>
                             document.SetWhitelistItemMember(item, "providerId", nextProviderId));
                     }
                 }
@@ -487,7 +487,7 @@ namespace OpWeave.UnityAdapter
             {
                 if (GUILayout.Button("Remove", EditorStyles.miniButton, GUILayout.Width(55)))
                 {
-                    TryWhitelistEdit(document, () => document.RemoveWhitelistItem(item));
+                    TryWhitelistEdit(() => document.RemoveWhitelistItem(item));
                 }
             }
             if (!item.CanRemove)
@@ -529,7 +529,7 @@ namespace OpWeave.UnityAdapter
                 : 0L;
         }
 
-        private void TryWhitelistEdit(OpWeaveSettingsDocument document, Action edit)
+        private void TryWhitelistEdit(Action edit)
         {
             try
             {

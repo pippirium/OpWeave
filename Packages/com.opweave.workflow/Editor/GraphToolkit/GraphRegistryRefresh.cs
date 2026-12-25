@@ -16,7 +16,7 @@ namespace OpWeave.GraphToolkit
     /// delivered as the §E8 <see cref="IRunEvents.RegistryChanged"/> event —
     /// every live <see cref="OpWeaveGraph"/> has its
     /// <see cref="OperationNode"/> ports redefined from the new Descriptors
-    /// (<see cref="Node.DefineNode"/>, the L-03 (f) public API), then a live
+    /// (<see cref="GraphPortRefresh"/>), then a live
     /// validation pass is armed so a node whose Operation left the Registry
     /// surfaces its D3 diagnostic (OW-OP-001 / OW-OP-002) as a GraphLogger
     /// error — the error display §H6.5 requires. The graph itself and the
@@ -49,9 +49,27 @@ namespace OpWeave.GraphToolkit
             // pump keeps binding cheap until the host's dispatcher exists.
             EditorApplication.delayCall += () =>
             {
-                Subscribe();
-                EditorApplication.update += Subscribe;
+                Pump();
+                EditorApplication.update += Pump;
             };
+        }
+
+        private static bool s_snapshotSeen;
+
+        private static void Pump()
+        {
+            Subscribe();
+            // A graph that a domain reload brought back had to define its ports
+            // without a Registry, and the first snapshot of a domain is no
+            // change that anybody announces.
+            if (!s_snapshotSeen && GraphToolkitRegistry.SnapshotSource() is not null)
+            {
+                s_snapshotSeen = true;
+                foreach (var graph in OpWeaveGraphTracker.Live)
+                {
+                    GraphPortRefresh.Run(graph);
+                }
+            }
         }
 
         /// <summary>
@@ -119,9 +137,9 @@ namespace OpWeave.GraphToolkit
         }
 
         /// <summary>
-        /// Redefines every <see cref="OperationNode"/> of
-        /// <paramref name="graph"/> against the current Registry snapshot
-        /// and re-arms its live validation.
+        /// Refreshes the ports of <paramref name="graph"/> against the current
+        /// Registry snapshot (<see cref="GraphPortRefresh"/>) and re-arms its
+        /// live validation.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="graph"/> is null.</exception>
         internal static void RefreshGraph(OpWeaveGraph graph)
@@ -130,13 +148,7 @@ namespace OpWeave.GraphToolkit
             {
                 throw new ArgumentNullException(nameof(graph));
             }
-            foreach (var node in graph.GetNodes())
-            {
-                if (node is OperationNode operation)
-                {
-                    operation.DefineNode();
-                }
-            }
+            GraphPortRefresh.Run(graph);
             // The deferred §H8 pass computes and emits the fresh
             // diagnostics — a node whose Operation the new snapshot no
             // longer registers gets its OW-OP-001/OW-OP-002 through the

@@ -57,7 +57,6 @@ namespace OpWeave.UnityAdapter.Tests
         private const string MissingPackage = "com.opweave.fixture.nosuchpackage";
 
         private const double WaitTimeoutSec = 240.0;
-        private const double QuietSettleSec = 5.0;
 
         private static string ProjectRoot =>
             Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
@@ -596,28 +595,9 @@ namespace OpWeave.UnityAdapter.Tests
             // synchronous resolve while the runner holds the reload lock,
             // leaving the flags already quiet with the reload deferred —
             // or the compile may only be starting. Refresh flushes queued
-            // imports, then a quiet settle window lets in-flight work
-            // surface before the sanctioned crossing.
+            // imports, then the wait proves the reload armed before the
+            // sanctioned crossing.
             AssetDatabase.Refresh();
-            var settleDeadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            var quietAt = -1.0;
-            while (EditorApplication.timeSinceStartup < settleDeadline)
-            {
-                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                else if (quietAt >= 0.0 &&
-                         EditorApplication.timeSinceStartup >= quietAt)
-                {
-                    break;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                yield return null;
-            }
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the package install"));
@@ -672,25 +652,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "the probe package stayed registered after Client.Remove");
 
             AssetDatabase.Refresh();
-            settleDeadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            quietAt = -1.0;
-            while (EditorApplication.timeSinceStartup < settleDeadline)
-            {
-                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                else if (quietAt >= 0.0 &&
-                         EditorApplication.timeSinceStartup >= quietAt)
-                {
-                    break;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                yield return null;
-            }
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the package removal"));
@@ -1051,6 +1012,16 @@ namespace OpWeave.UnityAdapter.Tests
                 capture.Mentions(probePackage);
         }
 
+        // The file URL of an absolute path as scripts/run_unity_editmode.py
+        // arms it. A Unix path brings its own leading slash.
+        internal static string FileUrl(string path)
+        {
+            var text = path.Replace('\\', '/');
+            return (text.StartsWith("/", StringComparison.Ordinal)
+                ? "file://"
+                : "file:///") + text;
+        }
+
         internal static bool BytesEqual(byte[]? a, byte[]? b)
         {
             if (a is null || b is null)
@@ -1129,6 +1100,12 @@ namespace OpWeave.UnityAdapter.Tests
                     return current;
             }
         }
+
+        [TestCase("fixture\\repo.git", "file:///fixture/repo.git")]
+        [TestCase("/private/fixture/repo.git", "file:///private/fixture/repo.git")]
+        public void FileUrl_NamesAnAbsolutePathWithThreeSlashes(string path, string url) =>
+            Assert.That(PackageProbePlan.FileUrl(path), Is.EqualTo(url),
+                "the armed insteadOf keys carry this exact form");
 
         [Test]
         public void PreExistingProbeDependency_RefusesProbe_PreservesOriginalBytes()

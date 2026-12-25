@@ -153,15 +153,17 @@ namespace OpWeave.LegacyEditor
         /// The lane's one compile wiring: the edited in-memory document is
         /// the producer, the policy environment is the runner host's
         /// settings-derived environment, the Registry snapshot is the
-        /// lane's shared publication seam, no execution inputs are passed
-        /// (DocumentValidation builds the request with a null input surface)
-        /// and the actor is the human at the GUI. Live validation and every
-        /// execution command share exactly this producer/policy/snapshot/
-        /// mode/actor path (SPEC §H9 仕様 10, §H8 items 1-2).
+        /// lane's shared publication seam and the actor is the human at the
+        /// GUI. Live validation and every execution command share exactly
+        /// this producer/policy/snapshot/mode/actor path (SPEC §H9 仕様 10,
+        /// §H8 items 1-2); they differ in <paramref name="inputs"/> only:
+        /// the lane passes no execution inputs, which is
+        /// <see cref="DocumentValidation.NoInputs"/> for Dry Run and Run and
+        /// null — not known yet — while editing.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="document"/> is null.</exception>
         internal static DocumentCompileOutcome Compile(
-            WorkflowDocument document, ValidationMode mode)
+            WorkflowDocument document, ValidationMode mode, JsonValue? inputs = null)
         {
             if (document is null)
             {
@@ -172,7 +174,8 @@ namespace OpWeave.LegacyEditor
                 PolicyEnvironment,
                 LegacyJsonSync.RegistrySnapshotSource,
                 mode,
-                ActorKind.Human);
+                ActorKind.Human,
+                inputs);
         }
 
         /// <summary>

@@ -36,10 +36,6 @@ namespace OpWeave.Core.Tests
             Assert.IsFalse(diagnostic.Retryable);
         }
 
-        private static OperationDescriptor ValidWith(
-            Func<OperationDescriptor, OperationDescriptor> change) =>
-            change(DescriptorTestFixtures.BuildC2Example());
-
         private static OperationDescriptor Minimal() =>
             Op.Define("acme.valid", 1)
                 .Summary("A minimal valid descriptor.")

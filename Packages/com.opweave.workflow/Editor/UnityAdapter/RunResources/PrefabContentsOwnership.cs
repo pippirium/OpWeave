@@ -133,7 +133,7 @@ namespace OpWeave.UnityAdapter
             }
             var instanceId = entries[index].InstanceId;
             var owned = SessionIdToObject(instanceId) as GameObject;
-            if (owned is not null && IsEditingRootOf(owned!, assetPath!, instanceId))
+            if (owned is not null && IsEditingRootOf(assetPath!, instanceId))
             {
                 return owned;
             }
@@ -344,7 +344,7 @@ namespace OpWeave.UnityAdapter
         // binding can never authorise an object the release would not otherwise
         // have been allowed to consider at all.
         private static bool IsEditingRootOf(
-            GameObject candidate, string assetPath, long instanceId)
+            string assetPath, long instanceId)
         {
             var roots = PrefabContentsResources.FindEditingRoots(assetPath);
             for (var i = 0; i < roots.Count; i++)

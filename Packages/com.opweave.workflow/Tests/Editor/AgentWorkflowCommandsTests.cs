@@ -20,9 +20,11 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.AgentApi;
 using OpWeave.Core;
+using OpWeave.Core.Compiler;
 using OpWeave.Core.Migration;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
+using OpWeave.Operations;
 using OpWeave.UnityAdapter;
 
 namespace OpWeave.UnityAdapter.Tests
@@ -403,6 +405,388 @@ namespace OpWeave.UnityAdapter.Tests
                 "an invalid workflow creates no Run side effects");
         }
 
+        // ── Workflow inputs (SPEC §A6) ───────────────────────────────────
+
+        // The start → op document with one declared input bound to op.<port>;
+        // a null port leaves the input unconnected.
+        private static JObject InputWorkflowBody(
+            bool required, string? defaultJson, string? port)
+        {
+            var body = WorkflowBody(MarkerOpId);
+            var input = new JObject
+            {
+                ["id"] = "who", ["type"] = "core.String", ["required"] = required,
+            };
+            if (defaultJson is not null)
+            {
+                input["default"] = JToken.Parse(defaultJson);
+            }
+            body["inputs"] = new JArray { input };
+            if (port is not null)
+            {
+                body["inputBindings"] = new JArray
+                {
+                    new JObject
+                    {
+                        ["fromInput"] = "who",
+                        ["to"] = new JObject { ["node"] = "op", ["port"] = port },
+                    },
+                };
+            }
+            if (port != "name")
+            {
+                ((JObject)body["nodes"]![1]!)["parameters"] =
+                    new JObject { ["name"] = "constant" };
+            }
+            return body;
+        }
+
+        // A Run and a Dry Run have no later moment at which an input could
+        // arrive, so leaving out the inputs argument is the same as passing
+        // {}: a required input without a default is OW-VAL-008 and nothing
+        // starts — also when the input is unconnected or feeds an optional
+        // port only.
+        [TestCase("name", true)]
+        [TestCase("name", false)]
+        [TestCase("note", true)]
+        [TestCase("note", false)]
+        [TestCase(null, true)]
+        [TestCase(null, false)]
+        public void MissingRequiredInput_IsRefusedBeforeAnythingRuns(
+            string? port, bool omitInputs)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+            var api = Api(fixture);
+            var body = InputWorkflowBody(required: true, defaultJson: null, port);
+            var inputs = omitInputs ? null : new JObject();
+
+            var executed = api.ExecuteWorkflow(new ExecuteWorkflowRequest(body, null, inputs));
+            var dryRun = api.ValidateWorkflow(
+                new ValidateWorkflowRequest(body, null, inputs, DryRun: true));
+
+            Assert.IsFalse(executed.Ok, "execute_workflow must refuse the missing input");
+            Assert.That(
+                executed.Errors.Select(d => d.Code), Is.EqualTo(new[] { "OW-VAL-008" }));
+            Assert.AreEqual("$.inputs[0]", executed.Errors[0].JsonPath);
+            Assert.IsNull(executed.Data);
+            Assert.AreEqual(0, fixture.Host.Store.List(new RunQuery()).Value!.Count,
+                "no Run was created");
+            Assert.IsFalse(dryRun.Ok, "a Dry Run must report the missing input");
+            CollectionAssert.Contains(
+                dryRun.Errors.Select(d => d.Code).ToArray(), "OW-VAL-008");
+            Assert.That(fixture.Events.Where(e => e.StartsWith(
+                "execute:", StringComparison.Ordinal)), Is.Empty);
+        }
+
+        // SPEC §A0 / §A1: an optional input with neither a value nor a default
+        // leaves the required port it feeds empty. The Run is refused before
+        // the step ahead of that port executes.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OptionalInputWithoutValueOnRequiredPort_IsRefusedBeforeAnythingRuns(
+            bool omitInputs)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+            fixture.Register(new RunnerHostFixture.MarkerOperation(
+                "test.agent.before", fixture.Events), 'd');
+            var api = Api(fixture);
+            var body = InputWorkflowBody(required: false, defaultJson: null, "name");
+            ((JArray)body["nodes"]!).Add(new JObject
+            {
+                ["id"] = "before", ["operation"] = "test.agent.before", ["version"] = 1,
+            });
+            body["controlEdges"] = JArray.Parse(
+                "[{\"from\":\"start\",\"to\":\"before\"},{\"from\":\"before\",\"to\":\"op\"}]");
+            var inputs = omitInputs ? null : new JObject();
+
+            var executed = api.ExecuteWorkflow(new ExecuteWorkflowRequest(body, null, inputs));
+            var dryRun = api.ValidateWorkflow(
+                new ValidateWorkflowRequest(body, null, inputs, DryRun: true));
+
+            foreach (var refused in new[] { executed, dryRun })
+            {
+                Assert.IsFalse(refused.Ok, "the empty required port must be refused");
+                var error = refused.Errors.Single();
+                Assert.AreEqual("OW-VAL-005", error.Code);
+                Assert.AreEqual("op", error.NodeId);
+                Assert.AreEqual("name", error.Port);
+                StringAssert.Contains("'who'", error.Message);
+            }
+            Assert.IsNull(executed.Data);
+            Assert.AreEqual(0, fixture.Host.Store.List(new RunQuery()).Value!.Count,
+                "no Run was created");
+            Assert.IsEmpty(fixture.Events);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OptionalInputWithoutValueOnOptionalPort_StillRuns(bool omitInputs)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+            var api = Api(fixture);
+            var body = InputWorkflowBody(required: false, defaultJson: null, "note");
+            var inputs = omitInputs ? null : new JObject();
+
+            var dryRun = api.ValidateWorkflow(
+                new ValidateWorkflowRequest(body, null, inputs, DryRun: true));
+            Assert.IsTrue(dryRun.Ok, "dry run failed: " + Describe(dryRun.Errors));
+            var executed = api.ExecuteWorkflow(new ExecuteWorkflowRequest(body, null, inputs));
+            Assert.IsTrue(executed.Ok, "execute failed: " + Describe(executed.Errors));
+            var runId = (string)((JObject)executed.Data!)["runId"]!;
+            Drive(fixture.Host, runId);
+
+            Assert.AreEqual(RunState.Succeeded, fixture.Host.Coordinator.StateOf(runId));
+            CollectionAssert.Contains(fixture.Events, "execute:constant");
+        }
+
+        // ── Child workflows (SPEC §D9) ───────────────────────────────────
+
+        private const string ChildPath = "Assets/Flows/Child.opweave.json";
+        private const string DeleteOpId = "test.agent.delete";
+
+        // The parent's own marker step, then the child at ChildPath.
+        private static JObject ParentBody(string ownOperation = MarkerOpId)
+        {
+            var body = WorkflowBody(ownOperation);
+            ((JArray)body["nodes"]!).Add(new JObject
+            {
+                ["id"] = "sub", ["operation"] = "core.subworkflow", ["version"] = 1,
+                ["parameters"] = new JObject { ["workflowPath"] = ChildPath },
+            });
+            ((JArray)body["controlEdges"]!).Add(
+                new JObject { ["from"] = "op", ["to"] = "sub" });
+            return body;
+        }
+
+        private RunnerHostFixture NewChildFixture(params IOperation[] operations)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new RunnerHostFixture.MarkerOperation(
+                MarkerOpId, fixture.Events));
+            fixture.Register(new SubworkflowOperation(), 'd');
+            foreach (var operation in operations)
+            {
+                fixture.Register(operation, 'b');
+            }
+            return fixture;
+        }
+
+        // Every file below the scratch root: the project with its workflows and
+        // the Run Store of the fixture host.
+        private string[] ScratchFiles() =>
+            Directory.GetFiles(_root, "*", SearchOption.AllDirectories)
+                .OrderBy(file => file, StringComparer.Ordinal)
+                .Select(file => file + ":" + Convert.ToBase64String(File.ReadAllBytes(file)))
+                .ToArray();
+
+        // The child path starts at the project root for a parent sent as a body
+        // and for a parent file in another folder, next to which a different
+        // child waits.
+        [Test]
+        public void ChildOfAnInlineOrSavedParent_IsReadFromTheProjectRoot()
+        {
+            var fixture = NewChildFixture(new PlanningOperation(DeleteOpId));
+            WriteProjectFile(ChildPath, WorkflowBody(DeleteOpId).ToString());
+            WriteProjectFile("Parents/" + ChildPath, WorkflowBody(MarkerOpId).ToString());
+            WriteProjectFile("Parents/Parent.opweave.json", ParentBody().ToString());
+            var api = Api(fixture);
+            var before = ScratchFiles();
+
+            var responses = new[]
+            {
+                api.ValidateWorkflow(new ValidateWorkflowRequest(
+                    ParentBody(), null, DryRun: true, IncludePlan: true)),
+                api.ValidateWorkflow(new ValidateWorkflowRequest(
+                    null, "Parents/Parent.opweave.json", DryRun: true, IncludePlan: true)),
+            };
+
+            foreach (var response in responses)
+            {
+                Assert.IsTrue(response.Ok, "dry run failed: " + Describe(response.Errors));
+                var data = (JObject)response.Data!;
+                Assert.That(
+                    data["plan"]!["steps"]!.Select(step => (string?)step["nodeId"]),
+                    Is.EqualTo(new[] { "start", "op", "sub/op" }));
+                Assert.That(
+                    data["plannedChanges"]!.Select(change => (string?)change["nodeId"]),
+                    Is.EqualTo(new[] { "sub/op" }));
+                Assert.That(
+                    data["plan"]!["sourceMap"]!.Single()["sourcePath"]!.Value<string>(),
+                    Is.EqualTo(ChildPath + "#op"));
+            }
+            Assert.AreEqual(
+                (string?)((JObject)responses[0].Data!)["planHash"],
+                (string?)((JObject)responses[1].Data!)["planHash"]);
+            Assert.That(ScratchFiles(), Is.EqualTo(before));
+            Assert.IsEmpty(fixture.Events);
+        }
+
+        // SPEC §D9 item 8: the reference hides neither the approval nor the
+        // refusal of a leaf effect.
+        [TestCase("allow")]
+        [TestCase("ask")]
+        [TestCase("deny")]
+        public void LeafEffect_FollowsThePolicyThroughTheReference(string level)
+        {
+            var fixture = NewChildFixture(new EffectOperation(
+                DeleteOpId, new[] { EffectNames.AssetDelete }));
+            fixture.LoadSettings = () => OpWeaveSettingsLoader.Parse(
+                "{\"version\":2,\"policy\":{\"agent\":{\"asset.delete\":\"" + level + "\"}}}");
+            WriteProjectFile(ChildPath, WorkflowBody(DeleteOpId).ToString());
+            var api = Api(fixture);
+            var before = ScratchFiles();
+
+            var response = api.ValidateWorkflow(
+                new ValidateWorkflowRequest(ParentBody(), null, DryRun: true));
+
+            if (level == "deny")
+            {
+                var error = response.Errors.Single();
+                Assert.AreEqual(
+                    "OW-PERM-001 sub.workflowPath",
+                    error.Code + " " + error.NodeId + "." + error.Port);
+                StringAssert.Contains(ChildPath, error.Hint);
+            }
+            else
+            {
+                Assert.IsTrue(response.Ok, "dry run failed: " + Describe(response.Errors));
+                Assert.That(
+                    ((JObject)response.Data!)["approvals"]!.Select(
+                        approval => (string?)approval["nodeId"]),
+                    Is.EqualTo(level == "ask" ? new[] { "sub/op" } : new string[0]));
+            }
+            Assert.That(ScratchFiles(), Is.EqualTo(before));
+        }
+
+        // A child that cannot be used stops the parent before its first step.
+        [TestCase(null, "OW-VAL-016")]
+        [TestCase("{", "OW-WF-001")]
+        [TestCase("{\"schemaVersion\":\"1.0\",\"id\":\"example.empty\",\"nodes\":[],\"controlEdges\":[]}",
+            "OW-VAL-001")]
+        public void UnusableChild_RefusesTheParentBeforeAnythingRuns(string? child, string code)
+        {
+            var fixture = NewChildFixture();
+            WriteProjectFile("Assets/Flows/Other.opweave.json", "{}");
+            if (child is not null)
+            {
+                WriteProjectFile(ChildPath, child);
+            }
+            var api = Api(fixture);
+            var before = ScratchFiles();
+
+            foreach (var refused in new[]
+            {
+                api.ValidateWorkflow(new ValidateWorkflowRequest(ParentBody(), null)),
+                api.ValidateWorkflow(new ValidateWorkflowRequest(ParentBody(), null, DryRun: true)),
+                api.ExecuteWorkflow(new ExecuteWorkflowRequest(ParentBody(), null, null)),
+            })
+            {
+                Assert.IsFalse(refused.Ok);
+                Assert.That(
+                    refused.Errors.Select(d => d.Code + " " + d.NodeId + "." + d.Port),
+                    Is.EqualTo(new[] { code + " sub.workflowPath" }), Describe(refused.Errors));
+            }
+            Assert.That(ScratchFiles(), Is.EqualTo(before), "no Run was created");
+            Assert.IsEmpty(fixture.Events);
+        }
+
+        // Parent and child both have a node named "op". Each one's static checks
+        // read the port by the type its own Operation declares.
+        [Test]
+        public void StaticChecks_ReadPortsByTheTypeOfTheirOwnOperation()
+        {
+            var text = new TypedReadOperation<string>("test.agent.text", "core.String");
+            var number = new TypedReadOperation<int>("test.agent.number", "core.Int");
+            var fixture = NewChildFixture(text, number);
+            var parent = ParentBody("test.agent.text");
+            parent["nodes"]![1]!["parameters"] = new JObject { ["value"] = "seven" };
+            var child = WorkflowBody("test.agent.number");
+            child["nodes"]![1]!["parameters"] = new JObject { ["value"] = 7 };
+            WriteProjectFile(ChildPath, child.ToString());
+            var api = Api(fixture);
+
+            var response = api.ValidateWorkflow(
+                new ValidateWorkflowRequest(parent, null, DryRun: true));
+
+            Assert.IsTrue(response.Ok, "dry run failed: " + Describe(response.Errors));
+            Assert.That(text.Seen.Distinct(), Is.EqualTo(new[] { "op:seven" }));
+            Assert.That(number.Seen.Distinct(), Is.EqualTo(new[] { "op:7", "sub/op:7" }));
+        }
+
+        // An explicit null is a supplied value, judged by the input's type and
+        // never reported as a missing one.
+        [Test]
+        public void ExplicitNullOnRequiredPort_IsATypeErrorNotAMissingValue()
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+
+            var executed = Api(fixture).ExecuteWorkflow(new ExecuteWorkflowRequest(
+                InputWorkflowBody(required: false, defaultJson: null, "name"), null,
+                new JObject { ["who"] = JValue.CreateNull() }));
+
+            Assert.That(
+                executed.Errors.Select(d => d.Code), Is.EqualTo(new[] { "OW-TYPE-003" }));
+        }
+
+        // Static validation without the inputs argument keeps "not known yet":
+        // the document itself is valid. {} says there are none.
+        [TestCase(true, "OW-VAL-008")]
+        [TestCase(false, "OW-VAL-005")]
+        public void StaticValidation_WithoutInputs_DoesNotReportTheMissingInput(
+            bool required, string codeOnceKnown)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+            var api = Api(fixture);
+            var body = InputWorkflowBody(required, defaultJson: null, "name");
+
+            var unknown = api.ValidateWorkflow(new ValidateWorkflowRequest(body, null));
+            Assert.IsTrue(unknown.Ok, "validate failed: " + Describe(unknown.Errors));
+
+            AssertErrorCode(
+                api.ValidateWorkflow(new ValidateWorkflowRequest(body, null, new JObject())),
+                codeOnceKnown);
+        }
+
+        // The planHash validate_workflow answers without inputs is the one
+        // execute_workflow without inputs binds, {} gives the same hash, and
+        // the omitted input — optional or required — executes with its default.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OmittedInputWithDefault_KeepsThePlanHashAndRunsWithTheDefault(bool required)
+        {
+            var fixture = NewFixture();
+            RegisterOps(fixture, new InputEchoOperation(MarkerOpId, fixture.Events));
+            var api = Api(fixture);
+            var body = InputWorkflowBody(required, "\"default-name\"", "name");
+
+            string PlanHash(JObject? inputs)
+            {
+                var validated = api.ValidateWorkflow(
+                    new ValidateWorkflowRequest(body, null, inputs));
+                Assert.IsTrue(validated.Ok, "validate failed: " + Describe(validated.Errors));
+                return (string)((JObject)validated.Data!)["planHash"]!;
+            }
+
+            var planHash = PlanHash(null);
+            Assert.AreEqual(planHash, PlanHash(new JObject()));
+            Assert.AreNotEqual(planHash, PlanHash(new JObject { ["who"] = "default-name" }),
+                "a supplied value is a different Plan than the omitted input");
+
+            var executed = api.ExecuteWorkflow(new ExecuteWorkflowRequest(
+                body, null, null, ExpectedPlanHash: planHash));
+            Assert.IsTrue(executed.Ok, "execute failed: " + Describe(executed.Errors));
+            var runId = (string)((JObject)executed.Data!)["runId"]!;
+            Drive(fixture.Host, runId);
+
+            Assert.AreEqual(RunState.Succeeded, fixture.Host.Coordinator.StateOf(runId));
+            CollectionAssert.Contains(fixture.Events, "execute:default-name");
+        }
+
         // SPEC §H4.1 / D-R6: a settings file in the error state fails the
         // validate command closed with the loader's own OW-CFG-001 — never
         // a compile under defaults that were never approved. Covers the
@@ -660,6 +1044,43 @@ namespace OpWeave.UnityAdapter.Tests
 
         // ── Test operations ─────────────────────────────────────────────
 
+        // Reads its port in both static checks, ValidateStatic and ResolveEffects.
+        private sealed class TypedReadOperation<T> : OperationBase, IEffectResolver
+        {
+            internal TypedReadOperation(string id, string type)
+            {
+                Descriptor = Op.Define(id, 1)
+                    .Summary("Reads one typed port in its static checks.")
+                    .Input("value", type, required: true)
+                    .Effects(EffectNames.Read)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build();
+            }
+
+            internal List<string> Seen { get; } = new List<string>();
+
+            public override OperationDescriptor Descriptor { get; }
+
+            public override IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx)
+            {
+                Seen.Add(ctx.NodeId + ":" + ctx.Get<T>("value"));
+                return Array.Empty<Diagnostic>();
+            }
+
+            public IReadOnlyList<string> ResolveEffects(StaticContext context)
+            {
+                Seen.Add(context.NodeId + ":" + context.Get<T>("value"));
+                return Descriptor.SideEffects;
+            }
+
+            public override PreflightResult Preflight(StepContext ctx) =>
+                new PreflightResult(
+                    Array.Empty<Diagnostic>(), Array.Empty<PlannedChange>(),
+                    RunnerHostFixture.Json("{}"));
+
+            public override StepResult Execute(StepContext ctx) => StepResult.Succeeded();
+        }
+
         // An Immediate marker declaring arbitrary effects and the §C1
         // destructive/Undo pair — the §H4 stage fixtures never execute it.
         private sealed class EffectOperation : IOperation
@@ -687,6 +1108,50 @@ namespace OpWeave.UnityAdapter.Tests
                     RunnerHostFixture.Json("{}"));
 
             public StepResult Execute(StepContext ctx) => StepResult.Succeeded();
+
+            public StepResult Poll(StepContext ctx) =>
+                throw new NotSupportedException("Immediate operations are never polled.");
+
+            public ReconcileResult Reconcile(StepContext ctx, JsonValue snapshot) =>
+                throw new NotSupportedException("Idempotent operations are never reconciled.");
+
+            public void Cancel(StepContext ctx)
+            {
+            }
+        }
+
+        // An Immediate that records the input value it executed with.
+        private sealed class InputEchoOperation : IOperation
+        {
+            private readonly List<string> _events;
+
+            internal InputEchoOperation(string id, List<string> events)
+            {
+                _events = events;
+                Descriptor = Op.Define(id, 1)
+                    .Summary("Records the input it executed with.")
+                    .Input("name", "core.String", required: true)
+                    .Input("note", "core.String", required: false)
+                    .Effects(EffectNames.Read)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build();
+            }
+
+            public OperationDescriptor Descriptor { get; }
+
+            public IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx) =>
+                Array.Empty<Diagnostic>();
+
+            public PreflightResult Preflight(StepContext ctx) =>
+                new PreflightResult(
+                    Array.Empty<Diagnostic>(), Array.Empty<PlannedChange>(),
+                    RunnerHostFixture.Json("{}"));
+
+            public StepResult Execute(StepContext ctx)
+            {
+                _events.Add("execute:" + ctx.Get<string>("name"));
+                return StepResult.Succeeded();
+            }
 
             public StepResult Poll(StepContext ctx) =>
                 throw new NotSupportedException("Immediate operations are never polled.");

@@ -23,6 +23,13 @@ namespace OpWeave.Core.Compiler
     /// same one the Plan records.
     /// </para>
     /// <para>
+    /// <see cref="AllowedPaths"/> is the settings list the D6 phase of the same
+    /// validation judged by, and <see cref="PrecedingSteps"/> the steps a Run
+    /// would have completed before this one, in execution order: no step runs in
+    /// a Dry Run, so what they would have left behind is read from their
+    /// requests.
+    /// </para>
+    /// <para>
     /// Internal like the run loop's <c>StepContextRequest</c>: the public
     /// surface stays the SPEC-defined one; the UnityAdapter and the EditMode
     /// test assembly see it through <c>InternalsVisibleTo</c>.
@@ -38,5 +45,7 @@ namespace OpWeave.Core.Compiler
         IReadOnlyDictionary<string, InputValue> Inputs,
         IReadOnlyDictionary<string, string> InputTypes,
         IReadOnlyDictionary<string, string> OutputTypes,
-        IReadOnlyDictionary<string, string> PendingProducers);
+        IReadOnlyDictionary<string, string> PendingProducers,
+        IReadOnlyList<string> AllowedPaths,
+        IReadOnlyList<DryRunStepRequest> PrecedingSteps);
 }

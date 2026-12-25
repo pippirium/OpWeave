@@ -216,10 +216,9 @@ namespace OpWeave.UnityAdapter.Tests
 
         private static string SrcRepo => Path.Combine(FixtureRoot, SrcDirName);
         private static string BareRepo => Path.Combine(FixtureRoot, BareDirName);
-        private static string BareRepoUrl => "file:///" + BareRepo.Replace('\\', '/');
+        private static string BareRepoUrl => PackageProbePlan.FileUrl(BareRepo);
         private static string MissingRepoDir => Path.Combine(FixtureRoot, MissingDirName);
-        private static string MissingRepoUrl =>
-            "file:///" + MissingRepoDir.Replace('\\', '/');
+        private static string MissingRepoUrl => PackageProbePlan.FileUrl(MissingRepoDir);
 
         // The Git origins the production SG-19 contract admits —
         // lowercase https on a non-local host (the .invalid TLD the
@@ -1542,7 +1541,8 @@ namespace OpWeave.UnityAdapter.Tests
                 var scriptPending = PackageInstalled(FixturePackage);
                 RestoreOriginalSync();
                 scriptPending |= CleanupCompileArtifacts();
-                if (!aborting)
+                // Without a capture there is no state to settle back to.
+                if (!aborting && LoadCapture() is not null)
                 {
                     var deadline =
                         EditorApplication.timeSinceStartup + WaitTimeoutSec;

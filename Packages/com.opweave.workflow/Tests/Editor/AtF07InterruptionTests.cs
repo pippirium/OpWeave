@@ -590,6 +590,52 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
+        // SPEC §D9 item 11, §F5: the Editor dies after the write of the second
+        // child workflow is on disk and before its step has a result. The
+        // successor adopts the write only when its evidence is intact, and it
+        // never writes again. The children were deleted and changed in between;
+        // the accepted Run keeps its stored Plan.
+        [TestCase("clean")]
+        [TestCase("tampered")]
+        [Timeout(45 * 60 * 1000)]
+        public void LinkedRunKilledInsideAChildStep_AdoptsOnlyWhatItCanProve(string evidence)
+        {
+            var jobDir = NewJob("linked-kill-" + evidence);
+            var storeRoot = StoreOf(jobDir);
+            var arrange = Launch(jobDir, "arrange-linked", storeRoot, "block", "arrange");
+            var runId = WaitCheckpoint(jobDir, arrange)["runId"]!.ToString();
+            Assert.IsNotNull(
+                EditorProcessHarness.WaitForFileContent(
+                    Path.Combine(jobDir, "written.signal"), CheckpointTimeoutMs,
+                    watchedProcess: arrange.Process),
+                "the arrange child never reached the child workflow's write; log: " +
+                arrange.LogPath + "; fatal: " + Fatal(jobDir));
+            EditorProcessHarness.KillAndWait(arrange, ChildStopMs);
+            LinkedRunFixture.KeepInterrupted(jobDir, runId);
+            LinkedRunFixture.ChangeChildren(
+                CloneDir, InterruptionScenarioEntry.LinkedFolder);
+            if (evidence == "tampered")
+            {
+                File.AppendAllText(LinkedRunFixture.EffectsFile(jobDir), "foreign\n");
+            }
+
+            WaitVerdict(
+                jobDir, Launch(jobDir, "verify-linked", storeRoot, "block", "verify"));
+            LinkedRunFixture.KeepRecovered(jobDir);
+
+            if (evidence == "tampered")
+            {
+                LinkedRunFixture.AssertRecovered(
+                    jobDir, runId, LinkedRunFixture.LeftForReview,
+                    "parent\nparent+child\nforeign\n");
+            }
+            else
+            {
+                LinkedRunFixture.AssertRecovered(
+                    jobDir, runId, LinkedRunFixture.Adopted, LinkedRunFixture.AllEffects);
+            }
+        }
+
         // A foreign Prefab over the clone's target — different content
         // (a different marker component) under the same asset identity, so
         // the recorded PrefabContentFingerprint v1 can never match and the
