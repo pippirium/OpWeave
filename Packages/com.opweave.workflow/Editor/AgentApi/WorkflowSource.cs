@@ -64,7 +64,8 @@ namespace OpWeave.AgentApi
                         "The 'path' argument must be a non-empty project-relative path.",
                         jsonPath: "$.path"));
                 }
-                if (System.IO.Path.IsPathRooted(path))
+                // Only Windows itself reports a drive path as rooted.
+                if (System.IO.Path.IsPathRooted(path) || (path.Length > 1 && path[1] == ':'))
                 {
                     return Result<WorkflowSource>.Failure(AgentApiErrors.MalformedRequest(
                         "The 'path' argument must be a project-relative path, not a rooted path.",

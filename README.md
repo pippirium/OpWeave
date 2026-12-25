@@ -2,13 +2,14 @@
 
 [日本語](README.ja.md)
 
-OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.4**, licensed under [Apache License 2.0](LICENSE).
+OpWeave is a Unity Editor workflow engine: it discovers typed operations, lets you compose them into workflow documents, compiles and executes them, and recovers interrupted runs from durable journals. It ships as the UPM package `com.opweave.workflow` version **0.1.5**, licensed under [Apache License 2.0](LICENSE).
 
 ## Windows v1 capabilities
 
 - **Operation catalog** — search built-in and extension operations by type, port compatibility, declared side effects, tags, and origin.
 - **Visual workflow authoring** — edit canonical `.opweave.json` workflows in the document-native GraphView editor on both verified Editors; on Unity 6000.5 or newer, the Graph Toolkit lane remains available for `.opweavegraph` assets with separate control-flow and data-flow connections.
 - **Canonical workflow documents** — export the authoritative `.opweave.json` document explicitly with **OpWeave > Save Graph JSON**; a graph asset save does not silently rewrite JSON.
+- **Workflows that call workflows** — a `core.subworkflow` node calls another saved workflow of the project, one level deep; its inputs and outputs appear as typed ports, and its steps run as part of the calling workflow.
 - **Compilation and validation** — deterministic workflow compilation with typed port checking, declared effects, approval requirements, and stable plan hashes.
 - **Sequential execution** — ordered step execution that waits for each operation's declared completion condition and records results and diagnostics.
 - **Recovery** — durable intent/journal records so an interrupted save or run reconciles to a reviewable state instead of silently losing or duplicating work.
@@ -36,18 +37,19 @@ Add the package through a Git URL pinned to the release tag:
 3. Enter:
 
    ```
-   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
+   https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.5
    ```
 
 The package declares its dependencies (`com.unity.nuget.newtonsoft-json`, `com.unity.nuget.mono-cecil`) so they resolve automatically from the Unity registry.
 
 ### Upgrading and installing older versions
 
-To upgrade, change the tag in the Git URL and reinstall or update the package. Release tags are immutable; fixes ship as later versions rather than by moving an existing tag.
+To upgrade, change the tag in the Git URL and reinstall or update the package. Release tags are immutable; fixes ship as later versions rather than by moving an existing tag. Before you upgrade from 0.1.4, read "What changed in 0.1.5" below.
 
 Older releases remain available at:
 
 ```
+https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.4
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.3
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.2
 https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1.1
@@ -68,6 +70,7 @@ https://github.com/pippirium/OpWeave.git?path=Packages/com.opweave.workflow#v0.1
 
 The built-in catalog covers the Windows v1 Unity Editor operation groups:
 
+- Calling another saved workflow (`core.subworkflow`).
 - Scene and GameObject creation, lookup, hierarchy, transform, component, and property operations.
 - Prefab creation, instantiation, contents editing, overrides, unpacking, and saving.
 - Asset creation, import, move/copy/delete, folder, material, ScriptableObject, and script-template operations.
@@ -111,6 +114,20 @@ An operation implementation normally derives from `OperationBase`, declares its 
 | `Editor/Testing` | Test support (test-only assembly) |
 | `Schemas~`, `Samples~`, `Editor/Templates~` | JSON schemas, sample workflows, templates (Unity-ignored folders) |
 | `Tests` | Package test assemblies and vendored test-only plugin binaries |
+
+## What changed in 0.1.5
+
+Version 0.1.5 lets one workflow call another saved workflow, and corrects how missing inputs, Dry Run and resumed Runs behave:
+
+- Added the `core.subworkflow` node. It calls another saved `.opweave.json` file of the project, one level deep. The inputs and outputs of that workflow become typed ports, and its steps follow the same permission, approval, Dry Run, cancellation and recovery rules as other steps. Both graph editors show and connect the ports.
+- Workflow inputs that are left out now use their declared default. A Run with a missing required value is refused before anything changes in the project.
+- Dry Run no longer refuses steps that open Prefab contents or work in them, or asset find, move and delete steps inside the allowed paths.
+- A Run that goes on after a script reload or an Editor restart keeps the types of its workflow inputs.
+- Corrected undo, live diagnostics and early loading in the Graph Toolkit editor, export through a linked folder, and the messages of refused Runs and of Setup Project.
+
+**Before you upgrade from 0.1.4:** finish or cancel unfinished Runs, because they do not go on after the upgrade. Validate workflows again, because a plan hash from 0.1.4 is not accepted. Workflows with a missing required input can now be refused, and inputs that are left out now use their default, so a result can differ. No file needs a migration.
+
+Test results, limitations and details are in [docs/releases/v0.1.5.md](docs/releases/v0.1.5.md).
 
 ## What changed in 0.1.4
 
@@ -164,7 +181,8 @@ No existing public API, operation/type ID, plan hash, journal format, or setting
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| 0.1.4 | Current public release | Document-native GraphView editor on both verified Editors, workflow I/O editing, persisted node layout, document-scoped Undo/Redo |
+| 0.1.5 | Current public release | Calling a saved workflow from another workflow, input defaults and early refusal of missing values, Dry Run and resume corrections |
+| 0.1.4 | Previous public release | Document-native GraphView editor on both verified Editors, workflow I/O editing, persisted node layout, document-scoped Undo/Redo |
 | 0.1.3 | Previous public release | Safer process-boundary recovery, fail-closed environment verification, dual-Editor acceptance |
 | 0.1.2 | Previous public release | Safer JSON save locking, settings-write retry, destroyed-object and deleted-asset corrections, prefab-unpack evidence safety, malformed graph-carrier diagnostics, Unity 6000.0 compatibility verification |
 | 0.1.1 | Previous public release | Project Browser graph creation, runner lock handoff fix, preflight pending-input fixes, stability and acceptance improvements |
@@ -178,10 +196,11 @@ OpWeave-authored code and documentation are licensed under the [Apache License, 
 
 - **Windows-only.** macOS/Linux support is deferred past v1; running elsewhere is unsupported.
 - **Editor-time only.** Runtime/players and in-game visual scripting are out of scope.
-- **Sequential v1 execution.** Branching, loops, parallel execution, nested workflows, and reusable blueprint execution are outside the v1 execution contract.
+- **Sequential v1 execution.** Branching, loops, parallel execution, and reusable blueprint execution are outside the v1 execution contract. A workflow can call another workflow, but a called workflow cannot call a further one.
+- **Operation list after startup.** The list can stay unavailable while nobody uses the Editor. Until it is ready, validation and Runs are refused. In the release tests it became ready when an OpWeave window was opened.
 - **Human approval boundary.** Operations that require approval stop for a person; an agent cannot approve its own approval-requiring work.
 - Initial scope targets Unity Editor editing operations; unrestricted execution of arbitrary C# is outside the v1 contract.
 
 ## Provenance
 
-Version `0.1.4` corresponds to the accepted Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; acceptance evidence is identified by the recorded manifest hash). `0.1.4` identifies one immutable product payload; corrections ship under a later version, never by moving an existing tag.
+Version `0.1.5` corresponds to the tested Windows v1 development revision recorded in [VERSION](VERSION) and [release-lock.json](release-lock.json) (source: private `pippirium/OpWeave-dev`; the test results are in [docs/releases/v0.1.5.md](docs/releases/v0.1.5.md)). `0.1.5` identifies one immutable product payload; corrections ship under a later version, never by moving an existing tag.

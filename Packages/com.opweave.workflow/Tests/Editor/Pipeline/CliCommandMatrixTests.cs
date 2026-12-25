@@ -196,7 +196,10 @@ namespace OpWeave.Pipeline.Tests
                     File.Delete(meta);
                 }
                 AssetDatabase.Refresh();
-                yield return QuietSettle();
+                // Not QuietSettle: the runner's reload lock holds the
+                // queued compile, so isCompiling stays true until
+                // WaitForDomainReload unlocks it.
+                yield return WaitForReloadPending();
                 if (ReloadPending())
                 {
                     ArmBoundary("teardown-probe-delete");
@@ -1257,7 +1260,7 @@ namespace OpWeave.Pipeline.Tests
             SessionState.SetString(IdentityKey, identityBefore);
             var evidencePath = evidence.Persist("cli-matrix-reload");
             SessionState.SetString(EvidencePathKey, evidencePath);
-            yield return QuietSettle();
+            yield return WaitForReloadPending();
             ArmBoundary("probe-compile");
             s_domainAlive = true;
             yield return new WaitForDomainReload();

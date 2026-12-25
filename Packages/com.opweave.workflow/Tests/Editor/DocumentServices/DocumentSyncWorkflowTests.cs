@@ -17,6 +17,7 @@ using OpWeave.Core;
 using OpWeave.Core.Model;
 using OpWeave.Core.Persistence;
 using OpWeave.DocumentServices;
+using OpWeave.UnityAdapter.Tests;
 using UnityEngine;
 
 namespace OpWeave.DocumentServices.Tests
@@ -73,7 +74,6 @@ namespace OpWeave.DocumentServices.Tests
             internal WorkflowDocument? Rebuilt;
             internal int RebuildCount;
             internal int RecordCount;
-            internal string? RecordedPath;
             internal bool PersistOk = true;
             internal int PersistCount;
             internal string? Identity = FixtureGuid;
@@ -230,7 +230,6 @@ namespace OpWeave.DocumentServices.Tests
                 LinkedPathValue = displayPath;
                 Baseline = document;
                 OwnedHash = WorkflowDocumentFile.GuiOwnedHash(document);
-                RecordedPath = displayPath;
                 RecordCount++;
             }
 
@@ -1263,6 +1262,61 @@ namespace OpWeave.DocumentServices.Tests
             CollectionAssert.AreEqual(
                 bytes, File.ReadAllBytes(linked),
                 "the copy lane never targets the source of truth");
+        }
+
+        // The guard protects the file, not one spelling of its path. Where the
+        // disk opens the lane's own file under the target spelling the export is
+        // refused; where the spelling names no file the copy is created.
+        [Test]
+        public void ExportJsonTo_AnotherSpellingOfAnOwnFile_NeverOverwritesIt(
+            [Values("folder link", "letter case", "unicode form")] string spelling,
+            [Values] bool backingAsset)
+        {
+            var windows = Application.platform == RuntimePlatform.WindowsEditor;
+            var folder = Path.Combine(_dir, "real");
+            var link = Path.Combine(_dir, "link");
+            Directory.CreateDirectory(folder);
+            var made = ProjectChildWorkflowsTests.Shell(windows
+                ? $"mklink /J \"{link}\" \"{folder}\""
+                : $"ln -s \"{folder}\" \"{link}\"");
+            Assert.AreEqual(0, made.ExitCode, "the link could not be made");
+            try
+            {
+                var own = WriteJson(
+                    Document(), Path.Combine("real", "Own-\u304c.opweave.json"));
+                var surface = SyncedSurface(
+                    WriteJson(Document(), "linked.opweave.json"), Document());
+                surface.Current = Document(x: 50);
+                if (backingAsset)
+                {
+                    surface.SeedPath = own;
+                }
+                else
+                {
+                    surface.LinkedPathValue = own;
+                }
+                var target = spelling switch
+                {
+                    "folder link" => Path.Combine(link, "Own-\u304c.opweave.json"),
+                    "letter case" => Path.Combine(folder, "OWN-\u304c.opweave.json"),
+                    _ => Path.Combine(folder, "Own-\u304b\u3099.opweave.json"),
+                };
+                var expected = File.Exists(target)
+                    ? DocumentSyncOutcome.Refused
+                    : DocumentSyncOutcome.Exported;
+                var bytes = File.ReadAllBytes(own);
+
+                var result = DocumentSyncWorkflow.ExportJsonTo(
+                    Lane(surface), target, _ => DocumentSyncChoice.OverwriteJson);
+
+                Assert.AreEqual(expected, result.Outcome);
+                CollectionAssert.AreEqual(bytes, File.ReadAllBytes(own));
+            }
+            finally
+            {
+                ProjectChildWorkflowsTests.Shell(
+                    windows ? $"rmdir \"{link}\"" : $"rm \"{link}\"");
+            }
         }
 
         // ── Lane-supplied diagnostic wording ─────────────────────────

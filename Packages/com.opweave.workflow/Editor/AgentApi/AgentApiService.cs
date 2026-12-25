@@ -638,7 +638,9 @@ namespace OpWeave.AgentApi
                 var warnings = new List<Diagnostic>(loaded.Diagnostics);
                 var compiled = Workflows().Validate(
                     loaded.Value!,
-                    InputsOf(request.Inputs),
+                    InputsOf(request.DryRun
+                        ? request.Inputs ?? new JObject()
+                        : request.Inputs),
                     request.DryRun ? ValidationMode.DryRun : ValidationMode.Static,
                     Actor);
                 if (!compiled.Ok)
@@ -702,7 +704,10 @@ namespace OpWeave.AgentApi
                 var document = loaded.Value!;
                 var warnings = new List<Diagnostic>(loaded.Diagnostics);
                 var compiled = Workflows().Validate(
-                    document, InputsOf(request.Inputs), ValidationMode.Static, Actor);
+                    document,
+                    InputsOf(request.Inputs ?? new JObject()),
+                    ValidationMode.Static,
+                    Actor);
                 if (!compiled.Ok)
                 {
                     return Failure(compiled.Diagnostics, warnings);
@@ -807,7 +812,10 @@ namespace OpWeave.AgentApi
 
         // The execution-input conversion of §D0.1: the optional 'inputs'
         // object crosses the boundary as a JsonValue; the compiler's own
-        // Codec conversion decides the Plan-hash material.
+        // Codec conversion decides the Plan-hash material. Null means "not
+        // known yet" and skips the required-input check (SPEC §A6), so only
+        // a static validate_workflow may pass it: an execution or a Dry Run
+        // without the argument has no inputs, which is {}.
         private static JsonValue? InputsOf(JObject? inputs) =>
             inputs is null ? (JsonValue?)null : JsonValue.From(inputs);
 

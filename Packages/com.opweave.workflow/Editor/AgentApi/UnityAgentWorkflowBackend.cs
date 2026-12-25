@@ -43,9 +43,6 @@ namespace OpWeave.AgentApi
     /// </remarks>
     internal sealed class UnityAgentWorkflowBackend : IAgentWorkflowBackend
     {
-        private static readonly IReadOnlyDictionary<string, TypeRef> s_noPortTypes =
-            new Dictionary<string, TypeRef>(StringComparer.Ordinal);
-
         // The project root in GetFullPath form with a trailing separator, so
         // the containment check's prefix match can never accept a sibling
         // directory sharing the root's name prefix ("proj-evil" under
@@ -60,11 +57,12 @@ namespace OpWeave.AgentApi
         private readonly IEditorState? _editorState;
         private readonly IReadOnlyList<IWorkflowMigration> _workflowMigrations;
         private readonly Func<IReadOnlyList<RegistryChange>>? _previousDefinitions;
-        private readonly RefResolver _refs = new RefResolver();
+        private readonly ProjectChildWorkflows _childWorkflows;
 
         /// <param name="projectRoot">
         /// The project directory every <paramref name="ReadWorkflowText"/>
-        /// path is anchored to — resolved to a full path once here.
+        /// path and every child workflow path (SPEC §D9) is anchored to —
+        /// resolved to a full path once here.
         /// </param>
         /// <param name="policyEnvironment">
         /// The settings-derived <see cref="RunPolicyEnvironment"/> seam —
@@ -156,6 +154,7 @@ namespace OpWeave.AgentApi
             _editorState = editorState;
             _workflowMigrations = workflowMigrations ?? Array.Empty<IWorkflowMigration>();
             _previousDefinitions = previousDefinitions;
+            _childWorkflows = new ProjectChildWorkflows(root);
         }
 
         /// <inheritdoc/>
@@ -204,21 +203,15 @@ namespace OpWeave.AgentApi
             }
             var bound = environment.Value!;
             var snapshot = _currentRegistry();
-            var declared = DeclaredInputTypes(document, snapshot);
             var compiler = UnityWorkflowCompiler.Create(
                 snapshot,
-                (nodeId, parameters) => new UnityStaticContext(
-                    nodeId,
-                    parameters,
-                    declared.TryGetValue(nodeId, out var types) ? types : s_noPortTypes,
-                    snapshot.Types,
-                    _refs),
                 _typeProbe,
                 UnityPlanProvenance.Capture(bound.IntegrityLevel, _typeProviders()),
                 _editorState,
                 changes: _previousDefinitions?.Invoke(),
                 policyFor: bound.PolicyFor,
-                allowedPaths: bound.AllowedPaths);
+                allowedPaths: bound.AllowedPaths,
+                childWorkflows: _childWorkflows);
             var report = compiler.Validate(
                 new ValidationRequest(document, inputs, mode, actor));
             return environment.Diagnostics.Count == 0
@@ -238,39 +231,6 @@ namespace OpWeave.AgentApi
                 document,
                 _workflowMigrations,
                 new OperationMigrationCatalog(_currentRegistry()));
-
-        // The per-node map of declared input-port Type IDs the
-        // UnityStaticContext factory closes over. A node whose Operation the
-        // snapshot does not hold — a failure the compile itself reports —
-        // gets the empty table; its Get<T> reads then fail closed with the
-        // OW-RUN-007 type mismatch the missing declaration earns.
-        private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, TypeRef>>
-            DeclaredInputTypes(WorkflowDocument document, RegistrySnapshot snapshot)
-        {
-            var declared =
-                new Dictionary<string, IReadOnlyDictionary<string, TypeRef>>(
-                    StringComparer.Ordinal);
-            var nodes = document.Nodes;
-            for (var i = 0; i < nodes.Count; i++)
-            {
-                var types = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
-                var registered = snapshot.Find(nodes[i].Operation, nodes[i].Version);
-                if (registered is not null)
-                {
-                    var inputs = registered.Descriptor.Inputs;
-                    for (var p = 0; p < inputs.Count; p++)
-                    {
-                        var parsed = TypeRef.Parse(inputs[p].Type);
-                        if (parsed.Ok)
-                        {
-                            types[inputs[p].Name] = parsed.Value!;
-                        }
-                    }
-                }
-                declared[nodes[i].Id] = types;
-            }
-            return declared;
-        }
 
         // A workflow file the path cannot name inside the project is
         // request-shape misuse — no dedicated §J code exists for a missing

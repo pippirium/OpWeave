@@ -189,7 +189,8 @@ namespace OpWeave.UnityAdapter.Tests
             string jobDir, EditorProcessHarness.EditorChild child)
         {
             var text = EditorProcessHarness.WaitForFileContent(
-                Path.Combine(jobDir, "checkpoint.json"), CheckpointTimeoutMs);
+                Path.Combine(jobDir, "checkpoint.json"), CheckpointTimeoutMs,
+                watchedProcess: child.Process);
             Assert.IsNotNull(
                 text,
                 "the arrange child never wrote checkpoint.json; log: " +
@@ -221,7 +222,8 @@ namespace OpWeave.UnityAdapter.Tests
         {
             Assert.IsNotNull(
                 EditorProcessHarness.WaitForFileContent(
-                    Path.Combine(jobDir, fileName), timeoutMs),
+                    Path.Combine(jobDir, fileName), timeoutMs,
+                    watchedProcess: child.Process),
                 "the child never wrote " + fileName + "; log: " + child.LogPath +
                 "; fatal: " + Fatal(jobDir) +
                 "; output: " + EditorProcessHarness.ChildOutput(child));
@@ -311,6 +313,7 @@ namespace OpWeave.UnityAdapter.Tests
             var deadline = DateTime.UtcNow.AddMilliseconds(CheckpointTimeoutMs);
             while (DateTime.UtcNow < deadline)
             {
+                var exited = child.Process.HasExited;
                 if (File.Exists(path))
                 {
                     foreach (var line in
@@ -324,6 +327,10 @@ namespace OpWeave.UnityAdapter.Tests
                             return;
                         }
                     }
+                }
+                if (exited)
+                {
+                    break;
                 }
                 System.Threading.Thread.Sleep(150);
             }
@@ -1006,11 +1013,13 @@ namespace OpWeave.UnityAdapter.Tests
                     [LockContractScenarioEntry.UpdateModeEnvVar] = "post",
                 });
             var newSession = EditorProcessHarness.WaitForFileContent(
-                Path.Combine(updateJob, "updated.signal"), CheckpointTimeoutMs);
+                Path.Combine(updateJob, "updated.signal"), CheckpointTimeoutMs,
+                watchedProcess: post.Process);
             Assert.IsNotNull(
                 newSession,
                 "case 5b: the post-update child never completed WriteState; " +
-                "log: " + post.LogPath + "; fatal: " + Fatal(updateJob));
+                "log: " + post.LogPath + "; fatal: " + Fatal(updateJob) +
+                "; output: " + EditorProcessHarness.ChildOutput(post));
             AssertResidue(
                 storeB, runB, newSession!.Trim(),
                 "case 5b: the post-update complete lock.json is what the " +
@@ -1095,7 +1104,7 @@ namespace OpWeave.UnityAdapter.Tests
             // reload, never in the gap before it.
             var beginText = EditorProcessHarness.WaitForFileContent(
                 Path.Combine(ownerJob, "reload-begin.signal"),
-                CheckpointTimeoutMs);
+                CheckpointTimeoutMs, watchedProcess: owner.Process);
             Assert.IsNotNull(
                 beginText,
                 "case 6: the owner never wrote reload-begin.signal; log: " +
@@ -1122,7 +1131,7 @@ namespace OpWeave.UnityAdapter.Tests
             // own clock.
             var endText = EditorProcessHarness.WaitForFileContent(
                 Path.Combine(ownerJob, "reload-end.signal"),
-                CheckpointTimeoutMs);
+                CheckpointTimeoutMs, watchedProcess: owner.Process);
             Assert.IsNotNull(
                 endText,
                 "case 6: the new domain never wrote reload-end.signal; " +

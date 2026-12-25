@@ -136,6 +136,8 @@ namespace OpWeave.Core
         public const string OW_CFG_004 = "OW-CFG-004"; // settings v1 migrated to v2 in memory
         public const string OW_CFG_005 = "OW-CFG-005"; // code.write=allow corrected to ask (warning, once)
         public const string OW_CFG_006 = "OW-CFG-006"; // v1 customOperationTrust contradicts explicit extensions values
+        public const string OW_VAL_016 = "OW-VAL-016"; // child workflow missing, unreadable or outside the project
+        public const string OW_VAL_017 = "OW-VAL-017"; // child workflow nests core.subworkflow or declares input workflowPath
 
         // ── Reserved numbers and documentation-only aliases — never emitted ────
         // Kept as constants only so callers/tests refer to them without hand-typed strings;
@@ -250,6 +252,8 @@ namespace OpWeave.Core
             E(OW_CFG_004, Severity.Warning, false),
             E(OW_CFG_005, Severity.Warning, false),
             E(OW_CFG_006, Severity.Error, false),
+            E(OW_VAL_016, Severity.Error, false),
+            E(OW_VAL_017, Severity.Error, false),
         };
 
         private static readonly IReadOnlyDictionary<string, ErrorCodeInfo> s_byCode = BuildIndex();

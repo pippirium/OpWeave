@@ -119,9 +119,11 @@ namespace OpWeave.Core.Persistence
         // flush seam replaces the fsync step of the durable temp write so a
         // regression test can fail it deterministically; the replace seam
         // replaces the intent record's durable-rename publish so the bounded
-        // sharing-violation retry can be driven without timing.
+        // sharing-violation retry can be driven without timing; the open seam
+        // runs between the path check and the open of OpenOwnedFile.
         internal static Action<FileStream>? FlushToDiskForTesting { get; set; }
         internal static Func<string, string, IOException?>? PublishReplaceForTesting { get; set; }
+        internal static Action? BeforeOpenForTesting { get; set; }
 
         /// <summary>The project root with its own reparse points resolved.</summary>
         internal string ResolvedProjectRoot => _resolvedProjectRoot;
@@ -173,6 +175,73 @@ namespace OpWeave.Core.Persistence
                     "the workflow path is outside the project");
             }
             return new PathResolveResult(PathResolveStatus.Resolved, resolved, null);
+        }
+
+        /// <summary>
+        /// Whether both paths — absolute or project-relative, inside the
+        /// project or not — lead to one file. The OS resolves each side, so
+        /// links and any letter case or Unicode form the disk treats as equal
+        /// do not hide a match; a name that does not exist yet stays as given.
+        /// </summary>
+        internal bool IsSameFile(string left, string right) =>
+            string.Equals(FinalPathOf(left), FinalPathOf(right), _comparison);
+
+        private string FinalPathOf(string path)
+        {
+            try
+            {
+                var full = Path.GetFullPath(Path.Combine(_resolvedProjectRoot, path));
+                return ResolveFinalPath(full) ?? full;
+            }
+            catch (Exception e) when (IsIoFailure(e))
+            {
+                return path;
+            }
+        }
+
+        /// <summary>
+        /// Opens the existing file at <paramref name="path"/> for reading. The
+        /// ownership check is repeated on the open file itself, so the file that
+        /// was checked is the file <paramref name="stream"/> reads even when a
+        /// link is swapped in between; <see cref="PathResolveResult.ResolvedPath"/>
+        /// names it. The stream is null unless the status is
+        /// <see cref="PathResolveStatus.Resolved"/>, and the caller disposes it.
+        /// </summary>
+        internal PathResolveResult OpenOwnedFile(string path, out FileStream? stream)
+        {
+            stream = null;
+            var named = ResolveOwnedPath(path);
+            if (named.Status != PathResolveStatus.Resolved)
+            {
+                return named;
+            }
+            BeforeOpenForTesting?.Invoke();
+            FileStream opened;
+            try
+            {
+                opened = new FileStream(
+                    named.ResolvedPath!, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (Exception e) when (IsIoFailure(e))
+            {
+                return new PathResolveResult(
+                    PathResolveStatus.IoError, null,
+                    "the file does not exist or could not be opened");
+            }
+            var resolved = s_isWindows
+                ? WindowsNative.GetFinalPathName(opened.SafeFileHandle)
+                : UnixNative.RealPath(named.ResolvedPath!);
+            if (resolved is not null && IsUnderRoot(resolved))
+            {
+                stream = opened;
+                return new PathResolveResult(PathResolveStatus.Resolved, resolved, null);
+            }
+            opened.Dispose();
+            return resolved is null
+                ? new PathResolveResult(
+                    PathResolveStatus.IoError, null, "the opened file could not be resolved")
+                : new PathResolveResult(
+                    PathResolveStatus.Refused, null, "the workflow path is outside the project");
         }
 
         private bool IsUnderRoot(string resolved)
@@ -275,8 +344,9 @@ namespace OpWeave.Core.Persistence
         /// <see cref="JsonSaveLock"/> holds the handle until disposed; the
         /// lock file itself is never replaced or deleted. v1 supports the
         /// Windows Editor only (SPEC §E2 item 3, decision D): off Windows the
-        /// exclusion is unproven, so the lock fails closed before the file is
-        /// opened — never Busy, never retried.
+        /// exclusion is unproven, so the lock fails closed before the file or
+        /// its folder is created — never Busy, never retried — with the same
+        /// unobtainable cause CoordinatorRunLock reports.
         /// </summary>
         internal AcquireResult TryAcquire(string resolvedPath) =>
             TryAcquire(resolvedPath, DefaultAcquireTimeoutMilliseconds);
@@ -284,6 +354,11 @@ namespace OpWeave.Core.Persistence
         internal AcquireResult TryAcquire(string resolvedPath, int timeoutMilliseconds)
         {
             var lockPath = LockPathFor(resolvedPath);
+            if (!CoordinatorRunLock.IsWindowsPlatform)
+            {
+                return AcquireResult.IoError(
+                    lockPath, CoordinatorRunLock.NonWindowsExclusionCause);
+            }
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
@@ -315,18 +390,11 @@ namespace OpWeave.Core.Persistence
         }
 
         // One acquisition attempt: the OS exclusion on the lock file — a
-        // share-mode-0 CreateFileW on the v1-supported Windows Editor. The
-        // cross-process exclusion is unproven everywhere else (SPEC §E2 item
-        // 3, decision D), so the lock fails closed before the file is ever
-        // opened — the same unobtainable cause CoordinatorRunLock reports,
-        // never Busy, never retried. OPEN_ALWAYS creates the file when
-        // missing; it is never truncated, replaced or deleted.
+        // share-mode-0 CreateFileW on the v1-supported Windows Editor.
+        // OPEN_ALWAYS creates the file when missing; it is never truncated,
+        // replaced or deleted.
         private static Attempt TryOpenExclusive(string lockPath)
         {
-            if (!CoordinatorRunLock.IsWindowsPlatform)
-            {
-                return Attempt.Failed(CoordinatorRunLock.NonWindowsExclusionCause);
-            }
             var error = 0;
             var handle = WindowsNative.OpenExclusive(lockPath, out error);
             if (handle is not null && !handle.IsInvalid)
@@ -729,11 +797,11 @@ namespace OpWeave.Core.Persistence
                 }
                 return IsAlreadyExists(failure)
                     ? PublishCreateResult.AlreadyExists()
-                    : PublishCreateResult.IoError("the file could not be published");
+                    : PublishCreateResult.IoError();
             }
             catch (Exception e) when (IsIoFailure(e))
             {
-                return PublishCreateResult.IoError("the file could not be published");
+                return PublishCreateResult.IoError();
             }
             finally
             {
@@ -1119,14 +1187,7 @@ namespace OpWeave.Core.Persistence
     /// </summary>
     internal sealed class JsonSaveLock : IDisposable
     {
-        private FileStream? _stream;
         private SafeFileHandle? _handle;
-
-        internal JsonSaveLock(string lockPath, FileStream stream)
-        {
-            LockPath = lockPath;
-            _stream = stream;
-        }
 
         internal JsonSaveLock(string lockPath, SafeFileHandle handle)
         {
@@ -1139,11 +1200,8 @@ namespace OpWeave.Core.Persistence
 
         public void Dispose()
         {
-            var stream = _stream;
-            _stream = null;
             var handle = _handle;
             _handle = null;
-            stream?.Dispose();
             handle?.Dispose();
         }
     }
@@ -1200,25 +1258,21 @@ namespace OpWeave.Core.Persistence
     /// <summary>The outcome of <see cref="JsonSaveCoordinator.PublishCreateAtomic"/>.</summary>
     internal sealed class PublishCreateResult
     {
-        private PublishCreateResult(PublishCreateStatus status, string? errorMessage)
+        private PublishCreateResult(PublishCreateStatus status)
         {
             Status = status;
-            ErrorMessage = errorMessage;
         }
 
         internal PublishCreateStatus Status { get; }
 
-        /// <summary>A fixed English reason on <see cref="PublishCreateStatus.IoError"/>.</summary>
-        internal string? ErrorMessage { get; }
-
         internal static PublishCreateResult Created() =>
-            new PublishCreateResult(PublishCreateStatus.Created, null);
+            new PublishCreateResult(PublishCreateStatus.Created);
 
         internal static PublishCreateResult AlreadyExists() =>
-            new PublishCreateResult(PublishCreateStatus.AlreadyExists, null);
+            new PublishCreateResult(PublishCreateStatus.AlreadyExists);
 
-        internal static PublishCreateResult IoError(string? errorMessage) =>
-            new PublishCreateResult(PublishCreateStatus.IoError, errorMessage);
+        internal static PublishCreateResult IoError() =>
+            new PublishCreateResult(PublishCreateStatus.IoError);
     }
 
     /// <summary>What <see cref="JsonSaveCoordinator.ReadIntent"/> found.</summary>

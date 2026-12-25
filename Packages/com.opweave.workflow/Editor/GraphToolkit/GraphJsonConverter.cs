@@ -70,8 +70,9 @@ namespace OpWeave.GraphToolkit
     /// <see cref="StartNode"/> and exports as operation <c>core.start</c>
     /// version 1 (the only v1 catalogue entry).</item>
     /// <item>Document content the graph cannot represent — a parameter or
-    /// wire whose port the Registry Descriptor does not declare, or a wire
-    /// Graph Toolkit refuses — is kept verbatim in the same
+    /// wire whose port the node does not show (<see cref="OperationPort"/>; a
+    /// <c>core.subworkflow</c> node shows every name the document uses), or a
+    /// wire Graph Toolkit refuses — is kept verbatim in the same
     /// <c>extrasJson</c> carrier (on the endpoint node, graph-level on
     /// <see cref="OpWeaveGraph.carriedJson"/> when no endpoint node exists)
     /// and re-emitted unchanged on export, so the GUI never silently drops
@@ -232,17 +233,9 @@ namespace OpWeave.GraphToolkit
                 // import-created.
                 graph.importedTokens = context.IssuedTokens;
                 // Migration consent uses the canonical post-import buffer as
-                // its zero point (T-W5.3-25). The fingerprint is calculated
-                // only after every destructible node/variable/wire/carrier
-                // field above is final. If even the canonical vocabulary
-                // cannot be accounted for, store no proof; a later migration
-                // preview then fails closed instead of guessing.
-                graph.canonicalImportFingerprint =
-                    GraphMigrationBufferGuard.FingerprintDestructibleState(
-                        graph, out var canonicalFingerprintReason) is { } fingerprint &&
-                    canonicalFingerprintReason.Length == 0
-                        ? fingerprint
-                        : "";
+                // its zero point (T-W5.3-25). It is recorded only after every
+                // destructible node/variable/wire/carrier field above is final.
+                GraphMigrationBufferGuard.RecordCanonicalImport(graph);
             }
             finally
             {
@@ -253,6 +246,8 @@ namespace OpWeave.GraphToolkit
         private static void AddNodes(ImportContext context)
         {
             var layout = context.Document.Layout;
+            var children = ChildPorts.Resolve(
+                context.Document, GraphToolkitRegistry.SnapshotSource());
             foreach (var nodeModel in context.Document.Nodes)
             {
                 Node node = string.Equals(nodeModel.Operation, StartOperationId, StringComparison.Ordinal)
@@ -270,6 +265,13 @@ namespace OpWeave.GraphToolkit
                         extrasJson = EncodeExtras(nodeModel),
                         importToken = context.IssueToken(),
                     };
+                if (node is OperationNode operation)
+                {
+                    // The ports a node defines when it enters the graph decide
+                    // what the document can be connected to below.
+                    children.TryGetValue(nodeModel, out var child);
+                    GraphPortRefresh.Prepare(operation, context.Document, child);
+                }
                 context.Graph.AddNode(node);
                 if (layout is not null &&
                     layout.Nodes.TryGetValue(nodeModel.Id, out var position))
@@ -294,7 +296,7 @@ namespace OpWeave.GraphToolkit
                     context.NodesById.TryGetValue(edge.To, out var to) &&
                     TryConnect(
                         context.Graph,
-                        from.GetOutputPortByName(edge.FromPort),
+                        from.GetOutputPortByName(OperationPort.ControlOutputId(edge.FromPort)),
                         to.GetInputPortByName(OperationNode.ControlInputName));
                 if (!connected)
                 {
@@ -321,8 +323,8 @@ namespace OpWeave.GraphToolkit
                     context.NodesById.TryGetValue(edge.To.Node, out var to) &&
                     TryConnect(
                         context.Graph,
-                        from.GetOutputPortByName(edge.From.Port),
-                        to.GetInputPortByName(edge.To.Port));
+                        from.GetOutputPortByName(OperationPort.OutputId(edge.From.Port)),
+                        to.GetInputPortByName(OperationPort.InputId(edge.To.Port)));
                 if (!connected)
                 {
                     var wire = new CarriedWire(EncodeDataEdge(edge));
@@ -348,11 +350,11 @@ namespace OpWeave.GraphToolkit
                     context.NodesById.TryGetValue(binding.To.Node, out var to))
                 {
                     var variableNode = EnsureVariableNode(
-                        context.Graph, variable, to.Position + new Vector2(-300f, 0f));
+                        context.Graph, variable, to.Position + InputVariableOffset);
                     connected = TryConnect(
                         context.Graph,
                         FirstPort(variableNode as INode, PortDirection.Output),
-                        to.GetInputPortByName(binding.To.Port));
+                        to.GetInputPortByName(OperationPort.InputId(binding.To.Port)));
                 }
                 if (!connected)
                 {
@@ -379,10 +381,10 @@ namespace OpWeave.GraphToolkit
                     context.NodesById.TryGetValue(output.From.Node, out var from))
                 {
                     var variableNode = EnsureVariableNode(
-                        context.Graph, variable, from.Position + new Vector2(300f, 0f));
+                        context.Graph, variable, from.Position + OutputVariableOffset);
                     connected = TryConnect(
                         context.Graph,
-                        from.GetOutputPortByName(output.From.Port),
+                        from.GetOutputPortByName(OperationPort.OutputId(output.From.Port)),
                         FirstPort(variableNode as INode, PortDirection.Input));
                 }
                 if (!connected)
@@ -415,7 +417,7 @@ namespace OpWeave.GraphToolkit
                     // (SPEC §0.6 SG-17).
                     var port = parameter.Key is null
                         ? null
-                        : node.GetInputPortByName(parameter.Key);
+                        : node.GetInputPortByName(OperationPort.InputId(parameter.Key));
                     var value = parameter.Value;
                     var applied =
                         port is not null && !port.IsConnected &&
@@ -454,6 +456,13 @@ namespace OpWeave.GraphToolkit
             }
         }
 
+        private static string ExtrasJsonOf(INode node) => node switch
+        {
+            StartNode start => start.extrasJson,
+            OperationNode operation => operation.extrasJson,
+            _ => "",
+        };
+
         private static void SetExtrasJson(INode node, string extrasJson)
         {
             switch (node)
@@ -466,6 +475,9 @@ namespace OpWeave.GraphToolkit
                     break;
             }
         }
+
+        private static readonly Vector2 InputVariableOffset = new Vector2(-300f, 0f);
+        private static readonly Vector2 OutputVariableOffset = new Vector2(300f, 0f);
 
         private static IVariableNode? EnsureVariableNode(
             OpWeaveGraph graph, IVariable variable, Vector2 position)
@@ -544,8 +556,7 @@ namespace OpWeave.GraphToolkit
             var layoutNodes = new Dictionary<string, LayoutNodePosition>(StringComparer.Ordinal);
             var connectedPorts = new List<IPort>();
             var carriedSources = new List<CarriedContent>();
-            var identity = new CarriedIdentity();
-            var provenance = new ImportProvenance(graph);
+            var identity = IdentityOf(graph);
             // The export's SG-17 diagnostic channel: a refused carried item
             // and a malformed carrier payload (unparseable extrasJson,
             // carriedJson or OwValue payload) travel it alike, so a
@@ -559,32 +570,19 @@ namespace OpWeave.GraphToolkit
                 if (nodeId is not null)
                 {
                     var nodeData = new NodeData { Id = nodeId };
-                    string extrasJson;
-                    if (node is StartNode start)
+                    if (node is OperationNode operation)
                     {
-                        nodeData.Operation = StartOperationId;
-                        nodeData.Version = StartVersion;
-                        extrasJson = start.extrasJson;
+                        nodeData.Operation = operation.operationId;
+                        nodeData.Version = operation.version;
                     }
                     else
                     {
-                        var operation = (OperationNode)node;
-                        nodeData.Operation = operation.operationId;
-                        nodeData.Version = operation.version;
-                        extrasJson = operation.extrasJson;
+                        nodeData.Operation = StartOperationId;
+                        nodeData.Version = StartVersion;
                     }
                     var extras = ParseObjectPayload(
-                        extrasJson, $"extrasJson of node '{nodeId}'", carriedRefusals, nodeId);
+                        ExtrasJsonOf(node), $"extrasJson of node '{nodeId}'", carriedRefusals, nodeId);
                     ApplyExtras(nodeData, extras, carriedRefusals, nodeId);
-                    // The import-time identity the SG-17 carrier resolves
-                    // against: a carried wire referencing this node follows
-                    // it across a nodeId edit — but only while the claimant
-                    // is provably the element the import created (see
-                    // EmitCarried and the class remarks).
-                    identity.Nodes.Add(
-                        nodeId,
-                        StringOf(extras?["importedAs"]),
-                        provenance.IsImportCreated(ImportTokenOf(node)));
                     nodeData.Parameters = CollectParameters(
                         node, nodeId, dataEdges, inputBindings, carriedRefusals)
                         ?? (nodeData.ParametersPresence == MemberPresence.Present
@@ -619,7 +617,8 @@ namespace OpWeave.GraphToolkit
                             var targetId = ControlTargetId(target);
                             if (targetId is not null)
                             {
-                                controlEdges.Add(new ControlEdge(nodeId, targetId, port.Name));
+                                controlEdges.Add(new ControlEdge(
+                                    nodeId, targetId, OperationPort.NameOf(port)));
                             }
                         }
                     }
@@ -641,7 +640,8 @@ namespace OpWeave.GraphToolkit
                                     outputs[outputId] = accumulator =
                                         new OutputAccumulator(variable);
                                 }
-                                accumulator.Sources.Add(new PortRef(nodeId, port.Name));
+                                accumulator.Sources.Add(
+                                    new PortRef(nodeId, OperationPort.NameOf(port)));
                             }
                         }
                     }
@@ -690,18 +690,10 @@ namespace OpWeave.GraphToolkit
                 string? payloadCarrier = null;
                 if (variable.VariableKind == VariableKind.Input)
                 {
-                    identity.Inputs.Add(
-                        variableName,
-                        ImportedAsOf(variable),
-                        provenance.IsImportCreated(ImportTokenOf(variable)));
                     payloadCarrier = $"payload of input variable '{variableName}'";
                 }
                 else if (variable.VariableKind == VariableKind.Output)
                 {
-                    identity.Outputs.Add(
-                        variableName,
-                        ImportedAsOf(variable),
-                        provenance.IsImportCreated(ImportTokenOf(variable)));
                     payloadCarrier = $"payload of output variable '{variableName}'";
                 }
                 // A malformed OwValue variable payload — the serialized
@@ -839,6 +831,7 @@ namespace OpWeave.GraphToolkit
                 {
                     continue;
                 }
+                var portName = OperationPort.NameOf(port);
                 if (port.IsConnected)
                 {
                     sources.Clear();
@@ -849,20 +842,20 @@ namespace OpWeave.GraphToolkit
                         {
                             case StartNode start:
                                 dataEdges.Add(new DataEdge(
-                                    new PortRef(start.nodeId, source.Name),
-                                    new PortRef(nodeId, port.Name)));
+                                    new PortRef(start.nodeId, OperationPort.NameOf(source)),
+                                    new PortRef(nodeId, portName)));
                                 break;
                             case OperationNode operation:
                                 dataEdges.Add(new DataEdge(
-                                    new PortRef(operation.nodeId, source.Name),
-                                    new PortRef(nodeId, port.Name)));
+                                    new PortRef(operation.nodeId, OperationPort.NameOf(source)),
+                                    new PortRef(nodeId, portName)));
                                 break;
                             case IVariableNode variableNode:
                                 if (variableNode.Variable?.VariableKind == VariableKind.Input &&
                                     variableNode.Variable.Name is { } inputId)
                                 {
                                     inputBindings.Add(new InputBinding(
-                                        inputId, new PortRef(nodeId, port.Name)));
+                                        inputId, new PortRef(nodeId, portName)));
                                 }
                                 break;
                             case IConstantNode constant:
@@ -874,15 +867,15 @@ namespace OpWeave.GraphToolkit
                                 {
                                     if (TryParse(constantValue?.json, out var constantJson))
                                     {
-                                        (parameters ??= NewParameters())[port.Name] = constantJson!;
+                                        (parameters ??= NewParameters())[portName] = constantJson!;
                                     }
                                     else if (!string.IsNullOrEmpty(constantValue?.json))
                                     {
                                         diagnostics.Add(MalformedCarrier(
-                                            $"constant node feeding port '{port.Name}' of node '{nodeId}'",
+                                            $"constant node feeding port '{portName}' of node '{nodeId}'",
                                             $"the payload {constantValue!.json} is not parseable JSON",
                                             nodeId,
-                                            port.Name));
+                                            portName));
                                     }
                                 }
                                 break;
@@ -893,15 +886,15 @@ namespace OpWeave.GraphToolkit
                 {
                     if (TryParse(value?.json, out var json))
                     {
-                        (parameters ??= NewParameters())[port.Name] = json!;
+                        (parameters ??= NewParameters())[portName] = json!;
                     }
                     else if (!string.IsNullOrEmpty(value?.json))
                     {
                         diagnostics.Add(MalformedCarrier(
-                            $"constant payload on port '{port.Name}' of node '{nodeId}'",
+                            $"constant payload on port '{portName}' of node '{nodeId}'",
                             $"the payload {value!.json} is not parseable JSON",
                             nodeId,
-                            port.Name));
+                            portName));
                     }
                 }
             }
@@ -1154,6 +1147,13 @@ namespace OpWeave.GraphToolkit
             }
         }
 
+        /// <summary>Whether a node with this <c>extrasJson</c> sets a timeout or a retry count.</summary>
+        internal static bool HasPolicyValue(string extrasJson) =>
+            TryParse(extrasJson, out var token) && token is JObject extras &&
+            extras["policy"] is JObject policy &&
+            new[] { "timeoutSeconds", "maxAttempts" }.Any(
+                name => policy[name] is { } value && value.Type != JTokenType.Null);
+
         // A policy timeout/attempts member decodes only as an integer; a
         // JSON null is the §A2 explicit-null presence marker, and a
         // present member of another type is malformed carried content —
@@ -1327,7 +1327,7 @@ namespace OpWeave.GraphToolkit
         // ── SG-17 carrier: content the graph cannot hold ───────────────────
         //
         // The document members an import could not apply — a parameter or wire
-        // whose port the Registry Descriptor does not declare, or a wire Graph
+        // whose port the node does not show, or a wire Graph
         // Toolkit itself refused — are kept verbatim under "carried" in the
         // carrier's extrasJson (OpWeaveGraph.carriedJson when no endpoint node
         // exists) and re-emitted on export, so a JSON → graph → JSON
@@ -1471,6 +1471,42 @@ namespace OpWeave.GraphToolkit
             internal ElementIndex Nodes { get; } = new ElementIndex();
             internal ElementIndex Inputs { get; } = new ElementIndex();
             internal ElementIndex Outputs { get; } = new ElementIndex();
+        }
+
+        // The import-time identity the SG-17 carrier resolves against: a
+        // carried wire referencing an element follows it across a rename — but
+        // only while the claimant is provably the element the import created
+        // (see EmitCarried and the class remarks).
+        private static CarriedIdentity IdentityOf(OpWeaveGraph graph)
+        {
+            var identity = new CarriedIdentity();
+            var provenance = new ImportProvenance(graph);
+            // The export reports a malformed payload where it reads the content.
+            var reportedElsewhere = new List<Diagnostic>();
+            foreach (var node in graph.GetNodes())
+            {
+                if (NodeIdOf(node) is { } nodeId)
+                {
+                    var extras = ParseObjectPayload(ExtrasJsonOf(node), "", reportedElsewhere);
+                    identity.Nodes.Add(
+                        nodeId,
+                        StringOf(extras?["importedAs"]),
+                        provenance.IsImportCreated(ImportTokenOf(node)));
+                }
+            }
+            foreach (var variable in graph.GetVariables())
+            {
+                var index = variable.VariableKind == VariableKind.Input ? identity.Inputs
+                    : variable.VariableKind == VariableKind.Output ? identity.Outputs : null;
+                if (index is not null && variable.Name is { } name)
+                {
+                    index.Add(
+                        name,
+                        ImportedAsOf(variable),
+                        provenance.IsImportCreated(ImportTokenOf(variable)));
+                }
+            }
+            return identity;
         }
 
         // One graph element as the carrier sees it: its current name, the
@@ -2033,6 +2069,175 @@ namespace OpWeave.GraphToolkit
                 }
             }
         }
+
+        // ── Moving carried content onto ports ──────────────────────────────
+
+        /// <summary>
+        /// Whether <see cref="AdoptCarried"/> has anything to look at. It can
+        /// say yes for content that has no port.
+        /// </summary>
+        internal static bool HasCarried(OpWeaveGraph graph) =>
+            graph.GetNodes().Any(node =>
+                ExtrasJsonOf(node).Contains("\"carried\"", StringComparison.Ordinal));
+
+        /// <summary>
+        /// Moves carried content onto the ports that can hold it now, so a
+        /// person can see and edit it. An import keeps in the carrier what has no
+        /// port, and the port can appear later: with the first Registry
+        /// snapshot, with a changed Operation or with a changed child.
+        /// </summary>
+        /// <remarks>
+        /// The export is the same before and after. An item stays in the carrier
+        /// when it cannot be moved without a guess or a loss: an endpoint does
+        /// not resolve, a port is missing, or the input already has a wire or a
+        /// value (the second supplier OW-VAL-006 reports).
+        /// </remarks>
+        /// <returns>Whether anything moved.</returns>
+        internal static bool AdoptCarried(OpWeaveGraph graph)
+        {
+            if (!HasCarried(graph))
+            {
+                return false;
+            }
+            var adopted = false;
+            var identity = IdentityOf(graph);
+            var nodes = graph.GetNodes().ToList();
+            var byId = new Dictionary<string, INode?>(StringComparer.Ordinal);
+            foreach (var node in nodes)
+            {
+                if (NodeIdOf(node) is { } nodeId)
+                {
+                    byId[nodeId] = byId.ContainsKey(nodeId) ? null : node;
+                }
+            }
+            IPort? Input(PortRef end) => byId.TryGetValue(end.Node, out var node)
+                ? node?.GetInputPortByName(OperationPort.InputId(end.Port))
+                : null;
+            IPort? Output(PortRef end) => byId.TryGetValue(end.Node, out var node)
+                ? node?.GetOutputPortByName(OperationPort.OutputId(end.Port))
+                : null;
+            IVariable? Variable(VariableKind kind, string name) => graph.GetVariables()
+                .FirstOrDefault(v => v.VariableKind == kind && v.Name == name);
+
+            foreach (var node in nodes)
+            {
+                var problems = new List<Diagnostic>();
+                var extras = ParseObjectPayload(ExtrasJsonOf(node), "", problems);
+                var carried = ReadCarried(extras?["carried"], "", problems, null);
+                if (carried is null || problems.Count != 0)
+                {
+                    continue;
+                }
+                var moved = Take(carried.ControlEdges, wire =>
+                    wire.Resolve(identity, out var ids, out _, out _, out _) ==
+                        WireResolution.Resolved &&
+                    DecodeControlEdge(wire.Item) is { } edge &&
+                    byId.TryGetValue(Rename(edge.From, ids), out var from) &&
+                    byId.TryGetValue(Rename(edge.To, ids), out var to) &&
+                    TryConnectFree(
+                        graph,
+                        from?.GetOutputPortByName(OperationPort.ControlOutputId(edge.FromPort)),
+                        to?.GetInputPortByName(OperationNode.ControlInputName)));
+                moved |= Take(carried.DataEdges, wire =>
+                    wire.Resolve(identity, out var ids, out _, out _, out _) ==
+                        WireResolution.Resolved &&
+                    DecodeDataEdge(wire.Item) is { } edge &&
+                    TryConnectFree(
+                        graph,
+                        Output(RenamePortRef(edge.From, ids)),
+                        Input(RenamePortRef(edge.To, ids))));
+                moved |= Take(carried.InputBindings, wire =>
+                    wire.Resolve(identity, out var ids, out var inputs, out _, out _) ==
+                        WireResolution.Resolved &&
+                    DecodeInputBinding(wire.Item) is { } binding &&
+                    Input(RenamePortRef(binding.To, ids)) is { } to && IsFree(to) &&
+                    Variable(VariableKind.Input, Rename(binding.FromInput, inputs)) is { } variable &&
+                    TryConnectFree(
+                        graph,
+                        FirstPort(
+                            EnsureVariableNode(
+                                graph,
+                                variable,
+                                INodeExtensions.GetNode(to).Position + InputVariableOffset) as INode,
+                            PortDirection.Output),
+                        to));
+                moved |= Take(carried.Outputs, wire =>
+                    wire.Resolve(identity, out var ids, out _, out var outputs, out _) ==
+                        WireResolution.Resolved &&
+                    DecodeOutput(wire.Item) is { } output &&
+                    Output(RenamePortRef(output.From, ids)) is { } from &&
+                    Variable(VariableKind.Output, Rename(output.Id, outputs)) is { } variable &&
+                    TryConnectFree(
+                        graph,
+                        from,
+                        FirstPort(
+                            EnsureVariableNode(
+                                graph,
+                                variable,
+                                INodeExtensions.GetNode(from).Position + OutputVariableOffset) as INode,
+                            PortDirection.Input)));
+                foreach (var parameter in carried.Parameters?.Properties().ToList() ??
+                    new List<JProperty>())
+                {
+                    if (node.GetInputPortByName(OperationPort.InputId(parameter.Name)) is { } port &&
+                        IsFree(port) &&
+                        port.TrySetValue(new OwValue
+                        {
+                            json = JsonValue.From(parameter.Value).CanonicalText,
+                        }))
+                    {
+                        parameter.Remove();
+                        moved = true;
+                    }
+                }
+                if (!moved)
+                {
+                    continue;
+                }
+                adopted = true;
+                if (carried.Parameters is { Count: 0 })
+                {
+                    carried.Parameters = null;
+                }
+                var rest = carried.ToJson();
+                if (rest.Count == 0)
+                {
+                    extras!.Remove("carried");
+                }
+                else
+                {
+                    extras!["carried"] = rest;
+                }
+                SetExtrasJson(node, JsonValue.From(extras).CanonicalText);
+            }
+            return adopted;
+        }
+
+        private static bool Take(List<CarriedWire>? wires, Predicate<CarriedWire> connect) =>
+            wires is not null && wires.RemoveAll(connect) != 0;
+
+        // A wire somebody already drew by hand replaces the carried copy. Without
+        // this the copy would bring the wire back after a person deletes it.
+        private static bool TryConnectFree(OpWeaveGraph graph, IPort? output, IPort? input)
+        {
+            if (output is null || input is null)
+            {
+                return false;
+            }
+            if (IsFree(input))
+            {
+                return TryConnect(graph, output, input);
+            }
+            var sources = new List<IPort>();
+            input.GetConnectedPorts(sources);
+            return sources.Contains(output);
+        }
+
+        // An import never puts a second supplier on a port, and neither does this.
+        private static bool IsFree(IPort input) =>
+            !input.IsConnected &&
+            (input.DataType == typeof(OwControl) ||
+                (input.DataType == typeof(OwValue) && !OperationPort.HoldsValue(input)));
 
         // The SG-17 diagnostic one refused carried item produces: the
         // verbatim item and every unresolved reference's reason, so a

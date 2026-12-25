@@ -148,7 +148,8 @@ namespace OpWeave.GraphToolkit
                 throw new ArgumentNullException(nameof(graph));
             }
             var outcome = GraphLiveValidation.Compile(
-                graph, ValidationMode.DryRun, ActorKind.Human);
+                graph, ValidationMode.DryRun, ActorKind.Human,
+                DocumentValidation.NoInputs);
             if (outcome.EnvironmentUnavailable || outcome.RegistryUnavailable)
             {
                 return RunnerNotReady("Dry Run", outcome.Diagnostics);
@@ -203,7 +204,8 @@ namespace OpWeave.GraphToolkit
                     Array.Empty<Diagnostic>());
             }
             var outcome = GraphLiveValidation.Compile(
-                graph, ValidationMode.Static, ActorKind.Human);
+                graph, ValidationMode.Static, ActorKind.Human,
+                DocumentValidation.NoInputs);
             if (outcome.EnvironmentUnavailable || outcome.RegistryUnavailable)
             {
                 return RunnerNotReady("Run", outcome.Diagnostics);

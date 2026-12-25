@@ -95,8 +95,6 @@ namespace OpWeave.Core.Tests
                 new DateTimeOffset(2026, 11, 10, 0, 0, 0, TimeSpan.Zero);
 
             public DateTimeOffset UtcNow => _now;
-
-            public void Advance(TimeSpan delta) => _now += delta;
         }
 
         /// <summary>

@@ -318,7 +318,6 @@ namespace OpWeave.Core.Tests
             public OperationDescriptor Descriptor { get; }
 
             internal int ExecuteCalls;
-            internal int ReconcileCalls;
             // When set, Execute acquires a Run resource through the
             // context's IRunResourceRegistry — the still-open resource the
             // abort and store-failure ends must release (SPEC §E6 item 4).
@@ -353,7 +352,6 @@ namespace OpWeave.Core.Tests
 
             public ReconcileResult Reconcile(StepContext ctx, JsonValue snapshot)
             {
-                ReconcileCalls++;
                 return _verdicts.Count == 0
                     ? new ReconcileResult.Unknown("No scripted verdict left.")
                     : _verdicts.Dequeue();
@@ -439,7 +437,6 @@ namespace OpWeave.Core.Tests
             (JObject)record.Data.ToToken();
 
         private string LockPath => Path.Combine(_root, CoordinatorRunLock.LockFileName);
-        private string StatePath => Path.Combine(_root, CoordinatorRunLock.StateFileName);
 
         // Raw OS-level open attempt on coordinator.lock — the same denied
         // open a foreign process sees.

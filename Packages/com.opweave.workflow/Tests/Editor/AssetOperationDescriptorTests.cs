@@ -99,11 +99,6 @@ namespace OpWeave.UnityAdapter.Tests
                 new UnityTypeProbe(),
                 UnityPlanProvenance.Capture(IntegrityLevel.Weak, build.Providers));
 
-        private static ValidationReport Validate(
-            RegistryBuildResult build, WorkflowDocument document) =>
-            Compiler(build).Validate(new ValidationRequest(
-                document, null, ValidationMode.Static, ActorKind.Agent));
-
         private static RegisteredOperation Registered(RegistryBuildResult build, string id)
         {
             Assert.That(build.Stale, Is.False, "the registry build must not be stale");

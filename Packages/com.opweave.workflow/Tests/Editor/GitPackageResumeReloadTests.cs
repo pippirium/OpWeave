@@ -10,11 +10,14 @@
 //     after the write-ahead record): the real PackageAddEvidence.Judge
 //     verdict decides — Completed only on the full evidence row
 //     (identity + resolved full commit SHA + three-channel agreement),
-//     NotApplied only on proven absence, every other state NeedsReview;
-//   * interrupted mid-StepWaiting — and with a truncated final journal
-//     line dropped per §F3 — the persisted resumeToken reaches the
-//     restored Poll verbatim and the Run completes;
+//     NotApplied only on proven absence;
+//   * interrupted mid-StepWaiting — the persisted resumeToken reaches
+//     the restored Poll verbatim and the Run completes;
 //   * no case adds the package twice and no case removes it.
+//
+// Every other evidence state (NeedsReview) and the torn final journal
+// line (§F3) are covered by GitPackageInterruptionReloadTests, which
+// drives the same production path.
 //
 // Every path in this file is the PRODUCTION unity.package.add
 // Operation — the real ValidateStatic, Preflight, Execute (the real
@@ -111,10 +114,7 @@ namespace OpWeave.UnityAdapter.Tests
         // PackageAddUpmTests' fixture so a leftover from one suite can
         // never satisfy the other.
         private const string FixturePackage = "com.opweave.fixture.gitresume";
-        private const string FixtureAlias = "com.opweave.fixture.gitresume.dup";
         private const string FixtureAssemblyName = "OpWeave.Fixture.GitResume.Editor";
-        private const string TagUndeterminable = "vresumetag";
-        private const string TagMoved = "vresumemove";
 
         private const string SrcDirName = "gitresume-src";
         private const string BareDirName = "repo.git";
@@ -181,19 +181,18 @@ namespace OpWeave.UnityAdapter.Tests
 
         private static string SrcRepo => Path.Combine(FixtureRoot, SrcDirName);
         private static string BareRepo => Path.Combine(FixtureRoot, BareDirName);
-        private static string BareRepoUrl => "file:///" + BareRepo.Replace('\\', '/');
+        private static string BareRepoUrl => PackageProbePlan.FileUrl(BareRepo);
         private static string MissingRepoDir => Path.Combine(FixtureRoot, MissingDirName);
-        private static string MissingRepoUrl =>
-            "file:///" + MissingRepoDir.Replace('\\', '/');
+        private static string MissingRepoUrl => PackageProbePlan.FileUrl(MissingRepoDir);
 
         // The Git origins the production SG-19 contract admits —
         // lowercase https on a non-local host (the .invalid TLD the
         // origin grammar tolerates and DNS can never resolve). The
         // url.<local>.insteadOf rewrites the harness arms before the
         // Editor launches serve the first from the local bare
-        // repository and fail the second — the never-resolving source
-        // the manifest-only and source-mismatch tamper states need —
-        // instantly and offline.
+        // repository and fail the second, instantly and offline. Only
+        // GitPackageInterruptionReloadTests installs from the second;
+        // the armed map is the same for both suites.
         private const string AdmissibleOrigin =
             "https://fixture.opweave.invalid/gitresume/repo.git";
         private const string MissingOrigin =
@@ -201,32 +200,6 @@ namespace OpWeave.UnityAdapter.Tests
 
         private static string DepFor(string revision) =>
             AdmissibleOrigin + "?path=/pkgs/pkgadd#" + revision;
-
-        private static string MissingDepFor(string revision) =>
-            MissingOrigin + "?path=/pkgs/pkgadd#" + revision;
-
-        // The tagged fixture commit is re-derived after a domain
-        // reload straight from the bare repository on disk — never
-        // read through an iterator local a lambda captured. UTF
-        // restores an interrupted [UnityTest] enumerator without the
-        // compiler display class a post-reload closure over a hoisted
-        // local would need, so building that delegate inside MoveNext
-        // throws a bare ArgumentException before the callee is ever
-        // entered; a static helper's own closure is created fresh in
-        // the live domain and stays valid.
-        private static string ReloadTaggedSha()
-        {
-            var tagged = Git("rev-parse HEAD~1", BareRepo);
-            AssertGit(tagged, "rev-parse HEAD~1");
-            return tagged.StdOut.Trim();
-        }
-
-        private static Action AliasManifestTamper(string dep) =>
-            () => WriteManifestDependency(FixtureAlias, dep);
-
-        private static Action MissingSourceTamper(string revision) =>
-            () => WriteManifestDependency(
-                FixturePackage, MissingDepFor(revision));
 
         private static string MarkerFolder => "Assets/Editor/OpWeaveGitPkgResume";
         private static string MarkerDisk =>
@@ -971,7 +944,7 @@ namespace OpWeave.UnityAdapter.Tests
                 FixtureRoot), "clone --bare");
             // Prove the freshly generated bare repository before any
             // test uses it: a valid git directory resolving both
-            // commits and, once stamped, both fixture tags.
+            // commits.
             AssertGit(Git("rev-parse --git-dir", BareRepo), "rev-parse --git-dir");
             var head = Git("rev-parse HEAD", BareRepo);
             AssertGit(head, "rev-parse HEAD");
@@ -982,28 +955,8 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(headSha, Does.Match("^[0-9a-f]{40}$"));
             Assert.That(taggedSha, Does.Match("^[0-9a-f]{40}$"));
             Assert.That(taggedSha, Is.Not.EqualTo(headSha),
-                "the moved-tag fixture needs two distinct commits");
-            AssertGit(Git("tag -f " + TagUndeterminable + " " + taggedSha, BareRepo),
-                "tag -f " + TagUndeterminable);
-            AssertGit(Git("tag -f " + TagMoved + " " + taggedSha, BareRepo),
-                "tag -f " + TagMoved);
-            AssertGit(Git(
-                "rev-parse --verify refs/tags/" + TagUndeterminable, BareRepo),
-                "rev-parse --verify " + TagUndeterminable);
-            AssertGit(Git(
-                "rev-parse --verify refs/tags/" + TagMoved, BareRepo),
-                "rev-parse --verify " + TagMoved);
+                "the fixture needs two distinct commits");
             return (taggedSha, headSha);
-        }
-
-        private static string MoveTagToHead()
-        {
-            var head = Git("rev-parse HEAD", BareRepo);
-            AssertGit(head, "rev-parse HEAD");
-            var headSha = head.StdOut.Trim();
-            AssertGit(Git("tag -f " + TagMoved + " " + headSha, BareRepo),
-                "tag -f " + TagMoved + " (move)");
-            return headSha;
         }
 
         // The offline serving half of the admissible-URL contract is
@@ -1217,51 +1170,6 @@ namespace OpWeave.UnityAdapter.Tests
                     pair.Groups["n"].Value, pair.Groups["v"].Value));
             }
             return pairs;
-        }
-
-        private static string RebuildManifest(
-            string manifestText, List<KeyValuePair<string, string>> pairs)
-        {
-            var match = s_depsBlock.Match(manifestText);
-            var body = string.Join(",\n",
-                pairs.Select(p => "    \"" + p.Key + "\": \"" + p.Value + "\""));
-            return manifestText.Substring(0, match.Index) +
-                "\"dependencies\": {\n" + body + "\n  }" +
-                manifestText.Substring(match.Index + match.Length);
-        }
-
-        // On a resumed domain UPM can still hold manifest.json while
-        // its post-reload resolution settles: with an installed+locked
-        // git package the tamper write then surfaces as a bare
-        // ArgumentException (E_INVALIDARG), not an IOException. Retry
-        // the bounded write past the hold — a deterministic failure
-        // (the ParseDeps assert, a malformed manifest) is never one of
-        // the retried types and still propagates on the first attempt.
-        private static void WriteManifestDependency(string name, string dep)
-        {
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    var text = File.ReadAllText(ManifestPath);
-                    var pairs =
-                        ParseDeps(text).Where(p => p.Key != name).ToList();
-                    pairs.Add(new KeyValuePair<string, string>(name, dep));
-                    File.WriteAllText(
-                        ManifestPath, RebuildManifest(text, pairs));
-                    return;
-                }
-                catch (Exception e) when (
-                    attempt < 20 &&
-                    (e is ArgumentException || e is IOException ||
-                     e is UnauthorizedAccessException))
-                {
-                    Crumb("manifest tamper write attempt " + attempt +
-                        " failed with " + e.GetType().Name + ": " +
-                        e.Message + " — retrying");
-                    System.Threading.Thread.Sleep(250);
-                }
-            }
         }
 
         private static int ManifestDepCount(string name) =>
@@ -1488,7 +1396,6 @@ namespace OpWeave.UnityAdapter.Tests
                     "precondition unmet: no captured project baseline");
             }
             if (baseline!.Mentions(FixturePackage) ||
-                baseline.Mentions(FixtureAlias) ||
                 PackageInstalled(FixturePackage))
             {
                 Assert.Inconclusive(
@@ -1543,7 +1450,8 @@ namespace OpWeave.UnityAdapter.Tests
                 var scriptPending = PackageInstalled(FixturePackage);
                 RestoreOriginalSync();
                 scriptPending |= CleanupCompileArtifacts();
-                if (!aborting)
+                // Without a capture there is no state to settle back to.
+                if (!aborting && LoadCapture() is not null)
                 {
                     var deadline =
                         EditorApplication.timeSinceStartup + WaitTimeoutSec;
@@ -1678,7 +1586,6 @@ namespace OpWeave.UnityAdapter.Tests
         {
             StartedOnly,
             WaitingTail,
-            BrokenTail,
         }
 
         private static void RegisterAs(
@@ -1859,16 +1766,6 @@ namespace OpWeave.UnityAdapter.Tests
             WriteLines(runId, lines.Take(cut + 1));
         }
 
-        // A torn final line the §F3 reader must drop (OW-STORE-002),
-        // resumed from the last complete record.
-        private static void AppendBrokenTail(string runId)
-        {
-            File.AppendAllText(
-                RunnerHostFixture.JournalPath(StoreRoot, runId),
-                "{\"type\":\"step_progress\",\"step\":0,\"incomple",
-                s_utf8);
-        }
-
         private static void AssertStartedOnlyTail(string runId, int step)
         {
             var tail = Lines(runId);
@@ -2032,27 +1929,6 @@ namespace OpWeave.UnityAdapter.Tests
             return MayRequest(boundaryId);
         }
 
-        // The expected-resolve-error window of the manifest-tamper
-        // cases. UTF 1.7.0 saves the console error count when the
-        // test's execution context is serialized for a domain reload
-        // and ends the test with "Errors occurred during domain
-        // reload." when the count grows across the crossing — unless
-        // the body's own LogScope had ignoreFailingMessages armed when
-        // the context was saved. The tamper tests make UPM's
-        // post-reload resolve log exactly that expected error (the
-        // missing source never resolves; the alias entry mismatches
-        // the recorded package name), so the test body arms the flag
-        // as a statement of its own — never from setup or teardown and
-        // never fixture-wide, where the saved context would not carry
-        // it — immediately before the "mid" boundary's
-        // refresh/request/yield, and drops it as soon as the reload is
-        // noted so a later product error still fails the test.
-        private static void ArmExpectedResolveErrors() =>
-            LogAssert.ignoreFailingMessages = true;
-
-        private static void DisarmExpectedResolveErrors() =>
-            LogAssert.ignoreFailingMessages = false;
-
         // The install wait: a Client.Add request is asynchronous
         // real-time work — a git resolution queued on a still-settling
         // post-reload domain only begins once the editor is quiet, so
@@ -2115,21 +1991,6 @@ namespace OpWeave.UnityAdapter.Tests
         // is the journal cut point, never a replacement of Execute.
         private static JsonValue IssueNoRequest(string id) =>
             PackageResolvedCondition.InitialToken(id, expectPresent: true);
-
-        // A recovery pass must never drive the Execute seam — the
-        // counter proves the recovering Run issued no Client.Add, and
-        // the production Operation exposes no remove seam at all, so
-        // a zero count plus an untouched manifest is the whole
-        // mutation surface §F5/§G8.1 forbid. Statics reset with the
-        // domain; the counting seam is armed before the recovering
-        // phase registers it.
-        private static int s_issueCalls;
-
-        private static JsonValue CountingIssueClientAdd(string id)
-        {
-            s_issueCalls++;
-            return IssueClientAdd(id);
-        }
 
         // The real <see cref="PackageResolvedCondition"/> behind a
         // file-mirroring Check: the token the restored Poll hands the
@@ -2373,20 +2234,20 @@ namespace OpWeave.UnityAdapter.Tests
         }
 
         // The mid-flight cut, in whichever domain the yields landed:
-        // stop a still-installed host, apply the scenario's state
-        // tamper, then cut the journal at the boundary under test and
+        // stop a still-installed host, then cut the journal at the
+        // boundary under test and
         // arm the marker-script reload that carries the Run into the
         // recovering domain. The marker's Refresh can end the domain
         // before the body returns, so the phase marks itself complete
         // BEFORE the arm: the resumed segment sees the done mark and
-        // never re-runs the tamper, the truncation or a second write.
+        // never re-runs the truncation or a second write.
         private static PhaseResult GitAddMidPhase(
-            Cut cut, Action? tamper, bool expectInstalled)
+            Cut cut, bool expectInstalled)
         {
             try
             {
                 return PhaseGate(
-                    "mid", () => GitAddMidPhaseBody(cut, tamper, expectInstalled));
+                    "mid", () => GitAddMidPhaseBody(cut, expectInstalled));
             }
             catch (Exception e)
             {
@@ -2399,7 +2260,7 @@ namespace OpWeave.UnityAdapter.Tests
         }
 
         private static PhaseResult GitAddMidPhaseBody(
-            Cut cut, Action? tamper, bool expectInstalled)
+            Cut cut, bool expectInstalled)
         {
             try
             {
@@ -2413,8 +2274,8 @@ namespace OpWeave.UnityAdapter.Tests
                 // old domain's Console attribution and the §G4 captures'
                 // immediate-flush bindings are still volatile memory. The
                 // cut below rewinds the journal to the interruption point;
-                // a package-resolution error raised by the tamper or marker
-                // refresh is future relative to that point. Left bound, the
+                // a package-resolution error raised by the marker refresh is
+                // future relative to that point. Left bound, the
                 // capture can append it with the pre-cut NextSeq and flush it
                 // after the rewrite, manufacturing a seq gap the fresh domain
                 // then correctly refuses as OW-STORE-002. Detach only those
@@ -2430,7 +2291,6 @@ namespace OpWeave.UnityAdapter.Tests
                     Assert.IsTrue(PackageInstalled(FixturePackage),
                         "the fixture install did not register before the cut");
                 }
-                tamper?.Invoke();
                 switch (cut)
                 {
                     case Cut.StartedOnly:
@@ -2441,11 +2301,6 @@ namespace OpWeave.UnityAdapter.Tests
                     case Cut.WaitingTail:
                         TruncateThroughLast(
                             runId, "\"type\":\"step_waiting\"", "\"step\":0");
-                        break;
-                    default:
-                        TruncateThroughLast(
-                            runId, "\"type\":\"step_waiting\"", "\"step\":0");
-                        AppendBrokenTail(runId);
                         break;
                 }
                 MarkPhaseDone("mid");
@@ -2523,30 +2378,6 @@ namespace OpWeave.UnityAdapter.Tests
             return PhaseResult.Pass();
         }
 
-        private static PhaseResult ExpectNeedsReview(
-            RunnerHostFixture fixture, string runId)
-        {
-            Assert.AreEqual(
-                RunState.NeedsReview, fixture.Host.Coordinator.StateOf(runId),
-                "incomplete §G8.1 evidence must end NeedsReview, never an " +
-                "automatic outcome; journal: " + string.Join(" | ", Lines(runId)));
-            Assert.IsTrue(
-                RunnerHostFixture.JournalHasAll(
-                    StoreRoot, runId, "\"type\":\"step_needs_review\"",
-                    "\"step\":0"),
-                "the NeedsReview verdict is journaled on the git step");
-            Assert.IsFalse(
-                RunnerHostFixture.JournalHas(
-                    StoreRoot, runId, "\"type\":\"run_resumed\""),
-                "the NeedsReview verdict precedes run_resumed (§F4 item 6)");
-            Assert.AreEqual(
-                1, JournalCountAll(
-                    runId, "\"type\":\"step_started\"", "\"step\":0"),
-                "NeedsReview never re-executes — a second attempt would " +
-                "be a duplicate add");
-            return PhaseResult.Pass();
-        }
-
         private static void AssertPhase(PhaseResult result, string phase) =>
             Assert.That(result.Ok, Is.True, phase + " failed: " + result.Failure);
 
@@ -2591,7 +2422,7 @@ namespace OpWeave.UnityAdapter.Tests
                 DomainSentinelAlive,
                 "the package install did not produce a domain reload");
             NoteDomainReload("install");
-            AssertPhase(GitAddMidPhase(Cut.StartedOnly, null, expectInstalled: true), "mid");
+            AssertPhase(GitAddMidPhase(Cut.StartedOnly, expectInstalled: true), "mid");
             if (ReloadRequestNeeded("mid"))
             {
                 Crumb("boundary \"mid\" issuing RequestScriptReload " +
@@ -2657,7 +2488,7 @@ namespace OpWeave.UnityAdapter.Tests
             {
                 yield return null;
             }
-            AssertPhase(GitAddMidPhase(Cut.StartedOnly, null, expectInstalled: false), "mid");
+            AssertPhase(GitAddMidPhase(Cut.StartedOnly, expectInstalled: false), "mid");
             if (ReloadRequestNeeded("mid"))
             {
                 Crumb("boundary \"mid\" issuing RequestScriptReload " +
@@ -2747,404 +2578,6 @@ namespace OpWeave.UnityAdapter.Tests
             AssertPhase(resumed, "phase-3");
         }
 
-        // Tag without a determinable commit: the persisted snapshot
-        // carries no expected commit for a tag request, so the
-        // installed package can never prove the §G8.1 row — Unknown →
-        // NeedsReview, nothing re-added and nothing removed.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator StartedOnlyTagUndeterminable_NeedsReview()
-        {
-            BeginTest();
-            EnsureFixtures();
-            var dep = DepFor(TagUndeterminable);
-            AssertPhase(GitAddPhase(dep, IssueClientAdd), "phase-1");
-
-            yield return WaitForIdleQuiet();
-            yield return WaitForInstallRegistered();
-            // The install's compile deferred its reload while the run
-            // held the lock — release it only while the armed sentinel
-            // lives: on a segment resumed after the crossing there is
-            // no reload left to wait for and the release would only
-            // force a redundant extra reload. The dead sentinel still
-            // proves the boundary.
-            if (ReloadRequestNeeded("install"))
-            {
-                Crumb("boundary \"install\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"install\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the package install did not produce a domain reload");
-            NoteDomainReload("install");
-            AssertPhase(GitAddMidPhase(Cut.StartedOnly, null, expectInstalled: true), "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-
-            var after = GitAddPhaseAfter(
-                "phase-2", IssueClientAdd, recordToken: false,
-                (fixture, runId, _) =>
-                {
-                    var verdict = ExpectNeedsReview(fixture, runId);
-                    if (!verdict.Ok)
-                    {
-                        return verdict;
-                    }
-                    Assert.IsTrue(
-                        PackageInstalled(FixturePackage),
-                        "NeedsReview never removes what the first Execute added");
-                    Assert.AreEqual(
-                        1, ManifestDepCount(FixturePackage));
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
-        // Moved tag: the tag moves between the journaled preflight
-        // evidence and the resolve the real Client.Add performs — the
-        // installation lands on a different commit than the tag named.
-        // Production Preflight persists no expectedCommit for a tag
-        // (SPEC §G8.1 item 3's change-free determination cannot pin
-        // one), so the evidence row is Unknown → NeedsReview — never a
-        // Completed the moved resolve would contradict.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator StartedOnlyMovedTag_NeedsReview()
-        {
-            BeginTest();
-            var (tagged, _) = EnsureFixtures();
-            var dep = DepFor(TagMoved);
-            AssertPhase(
-                GitAddPhase(
-                    dep,
-                    id =>
-                    {
-                        var moved = MoveTagToHead();
-                        Assert.That(moved, Is.Not.EqualTo(tagged),
-                            "the tag must move to a different commit");
-                        return IssueClientAdd(id);
-                    }),
-                "phase-1");
-
-            yield return WaitForIdleQuiet();
-            yield return WaitForInstallRegistered();
-            // The install's compile deferred its reload while the run
-            // held the lock — release it only while the armed sentinel
-            // lives: on a segment resumed after the crossing there is
-            // no reload left to wait for and the release would only
-            // force a redundant extra reload. The dead sentinel still
-            // proves the boundary.
-            if (ReloadRequestNeeded("install"))
-            {
-                Crumb("boundary \"install\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"install\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the package install did not produce a domain reload");
-            NoteDomainReload("install");
-            AssertPhase(GitAddMidPhase(Cut.StartedOnly, null, expectInstalled: true), "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-
-            var after = GitAddPhaseAfter(
-                "phase-2", IssueClientAdd, recordToken: false,
-                (fixture, runId, _) =>
-                {
-                    var verdict = ExpectNeedsReview(fixture, runId);
-                    if (!verdict.Ok)
-                    {
-                        return verdict;
-                    }
-                    Assert.IsTrue(
-                        PackageInstalled(FixturePackage),
-                        "NeedsReview never removes what the first Execute added");
-                    Assert.AreEqual(
-                        1, ManifestDepCount(FixturePackage));
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
-        // Manifest-only partial: a manifest entry exists for the
-        // expected source while the lockfile and the registered list
-        // hold nothing — channel disagreement → Unknown → NeedsReview;
-        // nothing is added and nothing removed.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator StartedOnlyManifestOnlyPartial_NeedsReview()
-        {
-            BeginTest();
-            var (tagged, _) = EnsureFixtures();
-            var dep = MissingDepFor(tagged);
-            AssertPhase(GitAddPhase(dep, IssueNoRequest), "phase-1");
-
-            for (var i = 0; i < 10; i++)
-            {
-                yield return null;
-            }
-            // The tamper lands inside the same domain — a manifest
-            // entry with no lockfile or registered counterpart, the
-            // partial state §G8.1 can never call applied.
-            AssertPhase(
-                GitAddMidPhase(
-                    Cut.StartedOnly,
-                    () => WriteManifestDependency(FixturePackage, dep),
-                    expectInstalled: false),
-                "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                ArmExpectedResolveErrors();
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-            DisarmExpectedResolveErrors();
-
-            var after = GitAddPhaseAfter(
-                "phase-2", IssueClientAdd, recordToken: false,
-                (fixture, runId, _) =>
-                {
-                    var verdict = ExpectNeedsReview(fixture, runId);
-                    if (!verdict.Ok)
-                    {
-                        return verdict;
-                    }
-                    Assert.IsFalse(
-                        PackageInstalled(FixturePackage),
-                        "NeedsReview never installs the missing half of a " +
-                        "partial state");
-                    Assert.AreEqual(
-                        1, ManifestDepCount(FixturePackage),
-                        "the manifest still holds the lone partial entry — " +
-                        "never a duplicate add");
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
-        // Source mismatch: the package is installed and locked from
-        // the expected source, but the manifest now names a different
-        // origin — the three channels disagree about the source →
-        // Unknown → NeedsReview; the installed package is left alone.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator StartedOnlySourceMismatch_NeedsReview()
-        {
-            BeginTest();
-            var (tagged, _) = EnsureFixtures();
-            var dep = DepFor(tagged);
-            AssertPhase(GitAddPhase(dep, IssueClientAdd), "phase-1");
-
-            yield return WaitForIdleQuiet();
-            yield return WaitForInstallRegistered();
-            // The install's compile deferred its reload while the run
-            // held the lock — release it only while the armed sentinel
-            // lives: on a segment resumed after the crossing there is
-            // no reload left to wait for and the release would only
-            // force a redundant extra reload. The dead sentinel still
-            // proves the boundary.
-            if (ReloadRequestNeeded("install"))
-            {
-                Crumb("boundary \"install\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"install\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the package install did not produce a domain reload");
-            NoteDomainReload("install");
-            Crumb("building \"mid\" tamper from reload-safe state");
-            AssertPhase(
-                GitAddMidPhase(
-                    Cut.StartedOnly,
-                    MissingSourceTamper(ReloadTaggedSha()),
-                    expectInstalled: true),
-                "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                ArmExpectedResolveErrors();
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-            DisarmExpectedResolveErrors();
-
-            // The tamper points the manifest dependency at a source
-            // that never resolves, so UPM's own post-reload resolve —
-            // not the recovering Run — can drop the fixture package
-            // (editmode.log: the missing-repo.git resolve error, then
-            // "Registered 54 packages" where 55 held the fixture).
-            // §F5/§G8.1 bind OpWeave, not UPM: assert the product
-            // guarantees — no re-issued request, the tamper's manifest
-            // entry read back verbatim, nothing completed.
-            s_issueCalls = 0;
-            var after = GitAddPhaseAfter(
-                "phase-2", CountingIssueClientAdd, recordToken: false,
-                (fixture, runId, _) =>
-                {
-                    var verdict = ExpectNeedsReview(fixture, runId);
-                    if (!verdict.Ok)
-                    {
-                        return verdict;
-                    }
-                    Assert.AreEqual(
-                        0, s_issueCalls,
-                        "NeedsReview never re-issues the Execute seam — " +
-                        "no Client.Add (the Operation has no remove seam)");
-                    Assert.AreEqual(
-                        MissingDepFor(ReloadTaggedSha()),
-                        ManifestDep(FixturePackage),
-                        "the manifest still holds exactly the tamper's " +
-                        "dependency — recovery never rewrote or removed it");
-                    Assert.AreEqual(
-                        0, JournalCountAll(
-                            runId, "\"type\":\"step_succeeded\"", "\"step\":0"),
-                        "NeedsReview completes nothing");
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
-        // Ambiguous match: the manifest carries two entries for the
-        // expected source — the identity the resolved package would be
-        // attributed to is ambiguous → Unknown → NeedsReview; the
-        // install stays untouched.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator StartedOnlyAmbiguousMatch_NeedsReview()
-        {
-            BeginTest();
-            var (tagged, _) = EnsureFixtures();
-            var dep = DepFor(tagged);
-            AssertPhase(GitAddPhase(dep, IssueClientAdd), "phase-1");
-
-            yield return WaitForIdleQuiet();
-            yield return WaitForInstallRegistered();
-            // The install's compile deferred its reload while the run
-            // held the lock — release it only while the armed sentinel
-            // lives: on a segment resumed after the crossing there is
-            // no reload left to wait for and the release would only
-            // force a redundant extra reload. The dead sentinel still
-            // proves the boundary.
-            if (ReloadRequestNeeded("install"))
-            {
-                Crumb("boundary \"install\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"install\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the package install did not produce a domain reload");
-            NoteDomainReload("install");
-            Crumb("building \"mid\" tamper from reload-safe state");
-            AssertPhase(
-                GitAddMidPhase(
-                    Cut.StartedOnly,
-                    AliasManifestTamper(DepFor(ReloadTaggedSha())),
-                    expectInstalled: true),
-                "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                ArmExpectedResolveErrors();
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-            DisarmExpectedResolveErrors();
-
-            var after = GitAddPhaseAfter(
-                "phase-2", IssueClientAdd, recordToken: false,
-                (fixture, runId, _) =>
-                {
-                    var verdict = ExpectNeedsReview(fixture, runId);
-                    if (!verdict.Ok)
-                    {
-                        return verdict;
-                    }
-                    Assert.IsTrue(
-                        PackageInstalled(FixturePackage),
-                        "NeedsReview never removes the installed package");
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
         // StepWaiting: the journal ends on the last step_waiting record
         // — the recovery pass restores the wait and hands the persisted
         // resumeToken back to the real Poll verbatim; the resolved
@@ -3183,7 +2616,7 @@ namespace OpWeave.UnityAdapter.Tests
                 DomainSentinelAlive,
                 "the package install did not produce a domain reload");
             NoteDomainReload("install");
-            AssertPhase(GitAddMidPhase(Cut.WaitingTail, null, expectInstalled: true), "mid");
+            AssertPhase(GitAddMidPhase(Cut.WaitingTail, expectInstalled: true), "mid");
             if (ReloadRequestNeeded("mid"))
             {
                 Crumb("boundary \"mid\" issuing RequestScriptReload " +
@@ -3222,98 +2655,6 @@ namespace OpWeave.UnityAdapter.Tests
                         RunnerHostFixture.JournalHas(
                             StoreRoot, runId, "\"reconciled\":true"),
                         "fresh polling — nothing was adopted without evidence");
-                    Assert.IsTrue(
-                        File.Exists(TokenSeenFile) &&
-                        File.ReadAllText(TokenSeenFile) == persistedToken,
-                        "the persisted resumeToken did not reach the " +
-                        "post-reload Poll verbatim (SPEC §F4 item 5)");
-                    File.WriteAllText(ReleaseFlag, "released", s_utf8);
-                    RunUntilTerminal(fixture, runId);
-                    Assert.IsTrue(PackageInstalled(FixturePackage));
-                    return PhaseResult.Pass();
-                });
-            AssertPhase(after, "phase-2");
-        }
-
-        // Truncated tail: the last journal line is a torn fragment the
-        // §F3 reader drops (OW-STORE-002) — the resume continues from
-        // the last complete step_waiting record, exactly like the
-        // undamaged case.
-        [UnityTest]
-        [Timeout(300000)]
-        public IEnumerator MidWaiting_TruncatedTail_ResumesAcrossReload()
-        {
-            BeginTest();
-            var (tagged, _) = EnsureFixtures();
-            var dep = DepFor(tagged);
-            AssertPhase(
-                GitAddPhase(dep, IssueClientAdd),
-                "phase-1");
-
-            yield return WaitForIdleQuiet();
-            yield return WaitForInstallRegistered();
-            // The install's compile deferred its reload while the run
-            // held the lock — release it only while the armed sentinel
-            // lives: on a segment resumed after the crossing there is
-            // no reload left to wait for and the release would only
-            // force a redundant extra reload. The dead sentinel still
-            // proves the boundary.
-            if (ReloadRequestNeeded("install"))
-            {
-                Crumb("boundary \"install\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"install\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the package install did not produce a domain reload");
-            NoteDomainReload("install");
-            AssertPhase(GitAddMidPhase(Cut.BrokenTail, null, expectInstalled: true), "mid");
-            if (ReloadRequestNeeded("mid"))
-            {
-                Crumb("boundary \"mid\" issuing RequestScriptReload " +
-                    "(sentinelAlive=" + DomainSentinelAlive + ")");
-                AssetDatabase.Refresh();
-                EditorUtility.RequestScriptReload();
-                yield return new WaitForDomainReload();
-                Crumb("boundary \"mid\" resumed after " +
-                    "WaitForDomainReload (sentinelAlive=" +
-                    DomainSentinelAlive + ")");
-            }
-            Assert.IsFalse(
-                DomainSentinelAlive,
-                "the marker compile did not produce a domain reload");
-            NoteDomainReload("mid");
-            // The real PackageResolvedCondition reads the Editor's
-            // busy flags — settle before the recovered Run polls.
-            yield return WaitForIdleQuiet();
-
-            var after = GitAddPhaseAfter(
-                "phase-2", IssueClientAdd, recordToken: true,
-                (fixture, runId, report) =>
-                {
-                    Assert.IsTrue(
-                        report.Diagnostics.Any(
-                            d => d.Code == "OW-STORE-002" &&
-                                d.Severity == Severity.Warning),
-                        "the dropped tail is reported as a warning: " +
-                        Describe(report.Diagnostics));
-                    Assert.AreEqual(
-                        RunState.Running, fixture.Host.Coordinator.StateOf(runId),
-                        "the resumed Run must come back Running; journal: " +
-                        string.Join(" | ", Lines(runId)));
-                    var persistedToken = WaitingTokenText(runId, 0);
-                    PumpUntil(
-                        fixture, runId,
-                        () => JournalCountAll(
-                            runId, "\"type\":\"step_succeeded\"", "\"step\":0") > 0 ||
-                            fixture.Host.Coordinator.StateOf(runId) != RunState.Running,
-                        "the restored wait never completed the git step");
                     Assert.IsTrue(
                         File.Exists(TokenSeenFile) &&
                         File.ReadAllText(TokenSeenFile) == persistedToken,

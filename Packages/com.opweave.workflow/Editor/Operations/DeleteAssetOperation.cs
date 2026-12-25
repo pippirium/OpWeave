@@ -120,7 +120,8 @@ namespace OpWeave.Operations
                 return base.Preflight(ctx);
             }
 
-            var inputs = ReadInputs(ctx, _allowedPaths());
+            var inputs = ReadInputs(
+                ctx, AssetPathPolicy.PreflightAllowedPaths(ctx, _allowedPaths));
             if (!inputs.Ok)
             {
                 return new PreflightResult(

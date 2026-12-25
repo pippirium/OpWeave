@@ -76,14 +76,16 @@ namespace OpWeave.Core.Compiler
         /// <summary>
         /// Builds the Plan from the context's stage inputs, or reports the
         /// provenance failures and returns null. The caller reaches this stage
-        /// only when validation produced no errors.
+        /// only when validation produced no errors. For a <paramref name="linked"/>
+        /// workflow, whose document <paramref name="context"/> holds, the Plan
+        /// also records the authored parent's hash and the child sources.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
         /// <exception cref="InvalidOperationException">
         /// A validated document contradicts a recorded stage input — a
         /// pipeline defect, not a document finding.
         /// </exception>
-        internal CompiledPlan? Build(ValidationContext context)
+        internal CompiledPlan? Build(ValidationContext context, LinkedWorkflow? linked = null)
         {
             if (context is null)
             {
@@ -145,7 +147,6 @@ namespace OpWeave.Core.Compiler
                 environment.Value!,
                 steps,
                 context.Approvals!,
-                _snapshot,
                 fingerprints.Value);
             var hash = CanonicalJson.Sha256(hashInput.ToToken());
 
@@ -153,14 +154,14 @@ namespace OpWeave.Core.Compiler
                 Identifiers.NewPlanId(),
                 hash,
                 document.Id,
-                document.Canonical.WorkflowHash,
+                linked?.WorkflowHash ?? document.Canonical.WorkflowHash,
                 _snapshot.RegistryHash,
                 context.ResolvedInputs ?? JsonValue.From(new JObject()),
                 steps,
                 outputs,
                 UnionEffects(steps),
-                BuildApprovals(context.Approvals!, order, stepIndex),
-                Array.Empty<PlanSourceMapEntry>(),
+                BuildApprovals(context.Approvals!, order),
+                linked?.SourceMap ?? Array.Empty<PlanSourceMapEntry>(),
                 hashInput);
         }
 
@@ -332,8 +333,7 @@ namespace OpWeave.Core.Compiler
 
         private static IReadOnlyList<ApprovalRequirement> BuildApprovals(
             IReadOnlyList<ApprovalRequest> approvals,
-            IReadOnlyList<NodeModel> order,
-            IReadOnlyDictionary<string, int> stepIndex)
+            IReadOnlyList<NodeModel> order)
         {
             var nodes = new Dictionary<string, NodeModel>(StringComparer.Ordinal);
             foreach (var node in order)
@@ -505,7 +505,6 @@ namespace OpWeave.Core.Compiler
             PlanEnvironment environment,
             IReadOnlyList<PlanStep> steps,
             IReadOnlyList<ApprovalRequest> approvals,
-            RegistrySnapshot snapshot,
             FingerprintSet fingerprints)
         {
             return JsonValue.From(new JObject
@@ -519,7 +518,7 @@ namespace OpWeave.Core.Compiler
                 ["timeouts"] = PlanHashInputParts.Timeouts(steps),
                 ["requiredEffects"] = PlanHashInputParts.RequiredEffects(
                     steps,
-                    BuildApprovals(approvals, context.ExecutionOrder!, StepIndexes(context.ExecutionOrder!))),
+                    BuildApprovals(approvals, context.ExecutionOrder!)),
                 ["usedOperationFingerprints"] = fingerprints.Operations,
                 ["usedTypeFingerprints"] = fingerprints.Types,
                 ["usedCodecFingerprints"] = fingerprints.Codecs,

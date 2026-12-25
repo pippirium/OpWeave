@@ -81,7 +81,7 @@ namespace OpWeave.UnityAdapter
             if (request.CreateTests)
             {
                 testSource = OperationTemplates.RenderTests(
-                    request, plan.TestNamespace, plan.TestClassName, operationId);
+                    plan.TestNamespace, plan.TestClassName, operationId);
                 if (testSource is null)
                 {
                     result.Errors.Add(

@@ -119,8 +119,6 @@ namespace OpWeave.UnityAdapter.Tests
 
         private const string ProbeFolder = "Assets/OpWeaveAt02PrefabResume";
         private const string BaseScenePath = ProbeFolder + "/Base.unity";
-        private const string BasePrefabPath = ProbeFolder + "/Base.prefab";
-        private const string SourcePrefabPath = ProbeFolder + "/Source.prefab";
         private const string FromObjectPath = ProbeFolder + "/FromObject.prefab";
         private const string VariantPath = ProbeFolder + "/Variant.prefab";
 
@@ -793,7 +791,6 @@ namespace OpWeave.UnityAdapter.Tests
         // §G6 item 5's open -> save hand-off leaves for the save step.
         private static string ParkSaveStartedOnly(
             RunnerHostFixture fixture,
-            string prefabPath,
             string guid,
             GameObject contents)
         {
@@ -1077,7 +1074,7 @@ namespace OpWeave.UnityAdapter.Tests
             var (_, path, guid) = NewProbePrefab("Save.prefab");
             var contents = PrefabUtility.LoadPrefabContents(path);
             Assert.IsNotNull(contents, "the fixture contents must open");
-            var runId = ParkSaveStartedOnly(fixture1, path, guid, contents!);
+            var runId = ParkSaveStartedOnly(fixture1, guid, contents!);
             TruncateThrough(StoreRoot, runId, "\"type\":\"step_started\"", "\"step\":0");
             DisposeFixture(fixture1);
             DamageAsset(path);
@@ -1606,7 +1603,7 @@ namespace OpWeave.UnityAdapter.Tests
             var (_, path, guid) = NewProbePrefab("SavePre.prefab", marker: true);
             var contents = PrefabUtility.LoadPrefabContents(path);
             Assert.IsNotNull(contents, "the fixture contents must open");
-            var runId = ParkSaveStartedOnly(fixture1, path, guid, contents!);
+            var runId = ParkSaveStartedOnly(fixture1, guid, contents!);
             TruncateThrough(StoreRoot, runId, "\"type\":\"step_started\"", "\"step\":0");
             AssertStartedOnlyTail(StoreRoot, runId, 0);
             DisposeFixture(fixture1);
@@ -1839,7 +1836,7 @@ namespace OpWeave.UnityAdapter.Tests
             var edited = new GameObject(EditedChildName);
             edited.transform.SetParent(
                 contents!.transform, worldPositionStays: false);
-            var runId = ParkSaveStartedOnly(fixture1, path, guid, contents!);
+            var runId = ParkSaveStartedOnly(fixture1, guid, contents!);
             TruncateThrough(StoreRoot, runId, "\"type\":\"step_started\"", "\"step\":0");
             AssertStartedOnlyTail(StoreRoot, runId, 0);
             DisposeFixture(fixture1);
@@ -2035,7 +2032,7 @@ namespace OpWeave.UnityAdapter.Tests
                     return PhaseResult.Fail("the fixture contents did not open");
                 }
                 var runSave = ParkSaveStartedOnly(
-                    GroupFixture(fixtures, 5), savePath, saveGuid, contents);
+                    GroupFixture(fixtures, 5), saveGuid, contents);
                 DamageAsset(savePath);
                 runIds[5] = runSave;
 

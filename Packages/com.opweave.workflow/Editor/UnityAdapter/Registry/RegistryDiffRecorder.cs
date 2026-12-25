@@ -101,9 +101,6 @@ namespace OpWeave.UnityAdapter
         internal IReadOnlyList<RegistryChange> PreviousDefinitions { get; private set; } =
             Array.Empty<RegistryChange>();
 
-        /// <summary>The underlying store — the file layout's single owner.</summary>
-        internal RegistrySnapshotStore Store => _store;
-
         /// <summary>
         /// Runs the SPEC §C3 rule-7 pass for the just-published
         /// <paramref name="snapshot"/> and reports it (see the class

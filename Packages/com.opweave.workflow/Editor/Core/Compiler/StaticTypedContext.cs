@@ -139,7 +139,8 @@ namespace OpWeave.Core.Compiler
                 }
                 return null;
             }
-            if (suppliers == 1 || port.Default is not null)
+            if (suppliers == 1 ||
+                (port.Default is not null && !context.ValuelessPorts.Contains(target)))
             {
                 // A constant parameter or the Descriptor default: the port's
                 // declared type. A Type ID that does not parse is the

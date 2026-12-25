@@ -22,13 +22,11 @@ production assembly may. This is enforced at two levels:
   `nunit.framework.dll`; all other production assemblies list none. No
   production assembly references NUnit, Mono.Cecil or `OpWeave.Testing`.
 
-## Empty-folder placeholders
+## Empty-folder placeholder
 
-Each `Editor/<Area>/` folder contains a single `internal static` marker type so
-the asmdef produces a compiled assembly before real code lands. The
-Unity-ignored folders `Editor/Templates~/`, `Schemas~/` and `Samples~/` carry
-`.gitkeep` files so Git retains the layout required by SPEC §0.5 (no `.meta`
-files are needed there since Unity never imports `~`-suffixed folders).
+`Samples~/Workflows/` is still empty and carries a `.gitkeep` file so Git
+retains the layout required by SPEC §0.5 (no `.meta` file is needed there since
+Unity never imports `~`-suffixed folders).
 
 ## Creating a graph asset
 

@@ -28,6 +28,10 @@
 //                        real (SPEC §G6.1 test 4). The durable journal
 //                        genuinely ends at the bare step_started{step:1}
 //                        the §E4 write-ahead left.
+//   arrange-linked       the linked Run of LinkedRunFixture: the child is held
+//                        inside two/write's Execute, after its line is on disk
+//                        and before the step has a result, and killed there.
+//   verify-linked        verify, for that Run.
 //   verify               the successor Editor: folds the journal BEFORE
 //                        recovery (capturing the §F3 item 3 OW-STORE-002
 //                        tail-drop warning / the §F2 NeedsReview verdict),
@@ -71,6 +75,7 @@ namespace OpWeave.UnityAdapter.Tests
 
         private const string ProbeFolder = "Assets/OpWeaveAtf07";
         private const string PrefabPath = ProbeFolder + "/Target.prefab";
+        internal const string LinkedFolder = "Assets/OpWeaveAtf07Linked";
 
         private const int MaxParkTicks = 40;
         private const int MaxSettleTicks = 200;
@@ -101,8 +106,13 @@ namespace OpWeave.UnityAdapter.Tests
                         ArrangePrefabSave(jobDir, storeRoot);
                         FinishArrange(exitMode, jobDir);
                         break;
+                    case "arrange-linked":
+                        ArrangeLinked(jobDir, storeRoot);
+                        FinishArrange(exitMode, jobDir);
+                        break;
                     case "verify":
-                        Verify(jobDir, storeRoot);
+                    case "verify-linked":
+                        Verify(jobDir, storeRoot, linked: scenario == "verify-linked");
                         EditorApplication.Exit(0);
                         break;
                     case "arrange-matrix":
@@ -226,6 +236,27 @@ namespace OpWeave.UnityAdapter.Tests
             // child is expected to die inside the save barrier mid-arrange,
             // so nothing past the barrier can carry the parent's protocol.
             WriteCheckpoint(jobDir, runId, path, guid);
+            Park(fixture, storeRoot, plan, runId);
+        }
+
+        // The checkpoint goes out before the first tick: the child dies inside
+        // the second child workflow's write.
+        private static void ArrangeLinked(string jobDir, string storeRoot)
+        {
+            LinkedRunFixture.WriteChildren(RunnerHostFixture.ProjectRoot, LinkedFolder);
+            var fixture = new RunnerHostFixture(storeRoot);
+            LinkedRunFixture.Register(fixture, jobDir, written: line =>
+            {
+                if (line == LinkedRunFixture.ChildWriteLine)
+                {
+                    EditorProcessHarness.AtomicWriteFile(
+                        Path.Combine(jobDir, "written.signal"), line);
+                    FinishArrange("block", jobDir);
+                }
+            });
+            var (parent, plan) = LinkedRunFixture.Compile(fixture, LinkedFolder);
+            var runId = Accept(fixture, plan, parent);
+            WriteCheckpoint(jobDir, runId, prefabPath: null, guid: null);
             Park(fixture, storeRoot, plan, runId);
         }
 
@@ -623,7 +654,6 @@ namespace OpWeave.UnityAdapter.Tests
         {
             internal string Dep = "";
             internal string Tagged = "";
-            internal string Head = "";
         }
 
         private static MatrixSpec ReadMatrixSpec(string jobDir)
@@ -634,7 +664,6 @@ namespace OpWeave.UnityAdapter.Tests
             {
                 Dep = (string)parsed["dep"]!,
                 Tagged = (string)parsed["tagged"]!,
-                Head = (string)parsed["head"]!,
             };
         }
 
@@ -685,7 +714,6 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     Dep = (string)parsed["dep"]!,
                     Tagged = (string)parsed["tagged"]!,
-                    Head = (string)parsed["head"]!,
                 },
             };
             foreach (var e in (JArray)parsed["entries"]!)
@@ -920,14 +948,21 @@ namespace OpWeave.UnityAdapter.Tests
 
         // ── verify phase ────────────────────────────────────────────────
 
-        private static void Verify(string jobDir, string storeRoot)
+        private static void Verify(string jobDir, string storeRoot, bool linked)
         {
             var checkpoint = ReadCheckpoint(jobDir);
             var runId = checkpoint.RunId;
             var fixture = new RunnerHostFixture(storeRoot);
             try
             {
-                RegisterAll(fixture, jobDir);
+                if (linked)
+                {
+                    LinkedRunFixture.Register(fixture, jobDir);
+                }
+                else
+                {
+                    RegisterAll(fixture, jobDir);
+                }
                 var host = fixture.Host;
 
                 // The fold's own verdict, BEFORE the recovery pass touches
@@ -1197,7 +1232,7 @@ namespace OpWeave.UnityAdapter.Tests
         /// Editor-state dependency, so the resumed poll completes
         /// deterministically in a fresh process.
         /// </summary>
-        private sealed class FileGateWaitableOperation : IOperation
+        internal sealed class FileGateWaitableOperation : IOperation
         {
             private readonly string _gatePath;
 

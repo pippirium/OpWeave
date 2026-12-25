@@ -51,8 +51,12 @@ namespace OpWeave.DocumentServices
     /// </summary>
     internal static class DocumentValidation
     {
-        private static readonly IReadOnlyDictionary<string, TypeRef> s_noPortTypes =
-            new Dictionary<string, TypeRef>(StringComparer.Ordinal);
+        /// <summary>
+        /// The execution inputs of a Dry Run or Run started from a GUI: none.
+        /// The GUI has no input surface, so the set is known to be empty —
+        /// unlike the null of editing-time validation (SPEC §A6, §H9 仕様 10).
+        /// </summary>
+        internal static readonly JsonValue NoInputs = JsonValue.Parse("{}").Value!;
 
         /// <summary>
         /// Runs the §D validation pipeline over the document
@@ -79,13 +83,20 @@ namespace OpWeave.DocumentServices
         /// The §C3 publication's current snapshot; a null result means no
         /// snapshot has been published yet.
         /// </param>
+        /// <param name="inputs">
+        /// The execution inputs. Null means not known yet — editing-time
+        /// validation, which must not report a required input as missing —
+        /// while a Dry Run or Run that passes none gives
+        /// <see cref="NoInputs"/> (SPEC §A6).
+        /// </param>
         /// <exception cref="ArgumentNullException">A delegate argument is null.</exception>
         internal static DocumentCompileOutcome Compile(
             Func<Result<WorkflowDocument>> produceDocument,
             Func<Result<RunPolicyEnvironment>?> policyEnvironment,
             Func<RegistrySnapshot?> snapshotSource,
             ValidationMode mode,
-            ActorKind actor)
+            ActorKind actor,
+            JsonValue? inputs = null)
         {
             if (produceDocument is null)
             {
@@ -128,61 +139,17 @@ namespace OpWeave.DocumentServices
             var document = produced.Value!;
             outcome.Document = document;
             outcome.Snapshot = snapshot;
-            var declared = DeclaredInputTypes(document, snapshot);
-            var refs = new RefResolver();
             var compiler = UnityWorkflowCompiler.Create(
                 snapshot,
-                (nodeId, parameters) => new UnityStaticContext(
-                    nodeId,
-                    parameters,
-                    declared.TryGetValue(nodeId, out var types)
-                        ? types
-                        : s_noPortTypes,
-                    snapshot.Types,
-                    refs),
                 new UnityTypeProbe(),
                 UnityPlanProvenance.Capture(bound.IntegrityLevel, TypeProviders()),
                 policyFor: bound.PolicyFor,
                 allowedPaths: bound.AllowedPaths);
             outcome.Report = compiler.Validate(
-                new ValidationRequest(document, null, mode, actor));
+                new ValidationRequest(document, inputs, mode, actor));
             outcome.Diagnostics.AddRange(outcome.Report.Errors);
             outcome.Diagnostics.AddRange(outcome.Report.Warnings);
             return outcome;
-        }
-
-        /// <summary>
-        /// The per-node declared input-port Type IDs the
-        /// <see cref="UnityStaticContext"/> factory closes over — the same
-        /// map the Agent backend builds, so a document-level validation
-        /// converts parameters identically to a run.
-        /// </summary>
-        internal static IReadOnlyDictionary<string, IReadOnlyDictionary<string, TypeRef>>
-            DeclaredInputTypes(WorkflowDocument document, RegistrySnapshot snapshot)
-        {
-            var declared =
-                new Dictionary<string, IReadOnlyDictionary<string, TypeRef>>(
-                    StringComparer.Ordinal);
-            var nodes = document.Nodes;
-            for (var i = 0; i < nodes.Count; i++)
-            {
-                var types = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
-                var registered = snapshot.Find(nodes[i].Operation, nodes[i].Version);
-                if (registered is not null)
-                {
-                    var inputs = registered.Descriptor.Inputs;
-                    for (var p = 0; p < inputs.Count; p++)
-                    {
-                        var parsed = TypeRef.Parse(inputs[p].Type);
-                        if (parsed.Ok)
-                        {
-                            types[inputs[p].Name] = parsed.Value!;
-                        }
-                    }
-                }
-                declared[nodes[i].Id] = types;
-            }
-            return declared;
         }
 
         /// <summary>

@@ -390,6 +390,48 @@ namespace OpWeave.Core.Tests
                 CanonicalJson.Serialize(executionInputs["payload"]!));
         }
 
+        // SPEC §A6 / §D7: the default of an omitted input is applied when the
+        // Plan is read, so the stored Plan — FromInput source, empty inputs,
+        // "missing" tag — and its hash stay as published, null and {} compile
+        // to the same Plan, and a reloaded plan.json answers the same values.
+        [Test]
+        public void EffectiveInputsAddDefaultsWithoutChangingThePlan()
+        {
+            var data = PlaceData(JToken.Parse("{\"x\":0,\"y\":1,\"z\":0}"));
+            data.Inputs = new List<WorkflowInput>
+            {
+                new WorkflowInput("amount", "core.Float", true, Json("1.5")),
+                new WorkflowInput("note", "core.String", false),
+                new WorkflowInput("payload", "core.Json", false, Json("{\"k\":1}")),
+            };
+            data.InputBindings = new List<InputBinding>
+            {
+                new InputBinding("amount", new PortRef("b", "amount")),
+            };
+            var document = MustCreate(data);
+
+            var omitted = PlanOf(Compile(document, inputs: Json("{}")));
+            Assert.AreEqual(PlanOf(Compile(document)).PlanHash, omitted.PlanHash);
+            Assert.AreEqual(new FromInput("amount"), omitted.Steps[2].Inputs["amount"]);
+            Assert.AreEqual("{}", omitted.Inputs.CanonicalText);
+            Assert.AreEqual(
+                "{\"kind\":\"missing\"}",
+                CanonicalJson.Serialize(
+                    omitted.PlanHashInput.ToToken()["executionInputs"]!["amount"]!));
+            Assert.AreEqual(
+                "{\"amount\":15e-1,\"payload\":{\"k\":1}}",
+                omitted.EffectiveInputs.CanonicalText);
+
+            var supplied = PlanOf(Compile(
+                document, inputs: Json("{\"amount\":2,\"payload\":null}")));
+            Assert.AreEqual(
+                "{\"amount\":2e0,\"payload\":null}", supplied.EffectiveInputs.CanonicalText);
+
+            var reloaded = PlanJsonCodec.Read(PlanJsonCodec.Write(omitted));
+            Assert.IsNotNull(reloaded.Plan, "plan.json must round-trip");
+            Assert.AreEqual(omitted.EffectiveInputs, reloaded.Plan!.EffectiveInputs);
+        }
+
         // Approvals carry the ask list with the operation detail (§H4 item 3).
         [Test]
         public void AskEffectsLandOnPlanApprovals()

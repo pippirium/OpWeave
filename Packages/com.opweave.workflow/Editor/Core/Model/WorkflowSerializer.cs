@@ -1084,20 +1084,6 @@ namespace OpWeave.Core.Model
                 }
             }
 
-            private bool? OptionalBool(JToken token, string rawPath, string memberPath)
-            {
-                switch (token.Type)
-                {
-                    case JTokenType.Null:
-                        return null;
-                    case JTokenType.Boolean:
-                        return (bool)((JValue)token).Value!;
-                    default:
-                        KindError(rawPath, memberPath, "a boolean");
-                        return null;
-                }
-            }
-
             private List<string>? MapStringArray(JToken token, string rawPath, string memberPath)
             {
                 if (token.Type == JTokenType.Null)

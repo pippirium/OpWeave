@@ -63,7 +63,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -201,11 +200,6 @@ namespace OpWeave.UnityAdapter.Tests
             "        }\n" +
             "    }\n" +
             "}\n";
-
-        // The content a disturbed artifact carries — text no honest
-        // evidence row can match, kept different from every fixture write
-        // so the disturbance is never mistaken for the step's own output.
-        private const string DisturbedContent = "disturbed by at-03\n";
 
         private const string WorkflowId = "example.at03.no.duplicates";
         private const string HoldOp = "test.at03.hold";
@@ -753,23 +747,7 @@ namespace OpWeave.UnityAdapter.Tests
         [OneTimeSetUp]
         public void OneTimeSetUp()
         {
-            // The pending probe the teardown drain trusts is only as
-            // strong as its shape: prove it once up front (the
-            // At01AgentStepsTests pattern, T-W2.4-07) so the fixture
-            // fails here — before any test — instead of silently
-            // degrading to an isCompiling-only check that re-opens the
-            // missed-request race the probe exists to close.
-            var probe = s_scriptReloadRequested;
-            if (probe is null ||
-                !probe.IsStatic ||
-                probe.GetParameters().Length != 0 ||
-                probe.ReturnType != typeof(bool))
-            {
-                Assert.Fail(
-                    "the domain-reload pending probe is unavailable on " +
-                    "this Unity version — the teardown cannot prove a " +
-                    "deferred reload is drained");
-            }
+            EditorDrain.RequireReloadProbe();
             if (SessionState.GetString(ClassActiveSessionKey, "").Length > 0)
             {
                 Crumb("OneTimeSetUp re-entered on a resumed domain — " +
@@ -916,8 +894,9 @@ namespace OpWeave.UnityAdapter.Tests
                 // command, never the test already recorded. A tampered
                 // manifest with no install restores bytes but queues no
                 // compile — the gate must not drain for it.
-                var scriptPending = File.Exists(ManifestBackupPath) &&
+                var removing = File.Exists(ManifestBackupPath) &&
                     PackageInstalled(PackageName);
+                var scriptPending = removing;
                 RestoreManifestIfCaptured();
                 NewUntitledScene();
                 scriptPending |= CleanupCompileArtifacts();
@@ -927,7 +906,7 @@ namespace OpWeave.UnityAdapter.Tests
                 // adoptable path back and deny every later accept on
                 // that store.
                 CleanupProbeArtifacts();
-                if (scriptPending || CompilePending || ReloadPending())
+                if (scriptPending || CompilePending || EditorDrain.ReloadPending())
                 {
                     // Clear the mark BEFORE the yield: a domain that
                     // dies inside the drain replays this command and
@@ -936,13 +915,22 @@ namespace OpWeave.UnityAdapter.Tests
                     // stale flag alone. The sanctioned bounded
                     // conditional drain (the At01AgentStepsTests idiom,
                     // T-W2.4-07): only a proven pending reload is
-                    // crossed — ReloadPending() counts a requested
+                    // crossed — EditorDrain.ReloadPending() counts a requested
                     // reload armed behind the runner's lock that an
                     // isCompiling-only check would miss — at the
                     // bounded DrainedScriptReload instruction relayed
                     // from this command's own top level, never UTF's
                     // unbounded WaitForDomainReload.
                     ClearCompilePending();
+                    // The removal's compile starts only once the package is
+                    // gone, which the drain's short quiet window can miss.
+                    var removalDeadline =
+                        EditorApplication.timeSinceStartup + QuietSettleSec;
+                    while (removing && PackageInstalled(PackageName) &&
+                        EditorApplication.timeSinceStartup < removalDeadline)
+                    {
+                        yield return null;
+                    }
                     IEnumerator? drain = null;
                     for (;;)
                     {
@@ -1574,42 +1562,6 @@ namespace OpWeave.UnityAdapter.Tests
         private const double WaitTimeoutSec = 240.0;
         private const double QuietSettleSec = 5.0;
 
-        // The pending-request flag WaitForDomainReload.Perform polls —
-        // Unity exposes it only to its own test framework
-        // (InternalEditorUtility is an internal class), so the drain
-        // reaches it through reflection (the At01AgentStepsTests /
-        // PackageAddUpmTests probe, T-W2.4-07). A reload already armed
-        // behind the runner's reload lock surfaces here while
-        // isCompiling is false — the deferred state an isCompiling-only
-        // check misses and hands to the next fixture.
-        private const string ScriptReloadProbeType =
-            "UnityEditorInternal.InternalEditorUtility";
-        private const string ScriptReloadProbeMethod =
-            "IsScriptReloadRequested";
-
-        private static readonly MethodInfo? s_scriptReloadRequested =
-            typeof(EditorApplication).Assembly
-                .GetType(ScriptReloadProbeType)
-                ?.GetMethod(
-                    ScriptReloadProbeMethod,
-                    BindingFlags.Static | BindingFlags.Instance |
-                    BindingFlags.Public | BindingFlags.NonPublic,
-                    binder: null,
-                    types: Type.EmptyTypes,
-                    modifiers: null);
-
-        // Non-null and shaped as OneTimeSetUp proved — the fixture does
-        // not run at all on a Unity version whose probe is absent.
-        private static bool ScriptReloadRequested() =>
-            (bool)s_scriptReloadRequested!.Invoke(null, null)!;
-
-        // The state a queued compile/reload reports while the runner's
-        // lock holds it: a running script compile always ends in a reload
-        // queued behind the lock, and a requested reload is already
-        // pending — either is one the drain must cross, never forward.
-        private static bool ReloadPending() =>
-            ScriptReloadRequested() || EditorApplication.isCompiling;
-
         // The quiet window before the sanctioned WaitForDomainReload
         // crossing (the PackageResolvedReloadTests shape): a registered
         // install can still have its import and compile in flight, so
@@ -1640,161 +1592,8 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
-        // The sanctioned teardown drain (the At01AgentStepsTests idiom,
-        // T-W2.4-07): a queued compile surfaces as isCompiling a frame or
-        // two after Refresh returns, so the wait only trusts a sustained
-        // quiet spell (the QuietSettleSec convention) — quiet flags reset
-        // on every busy frame and a periodic Refresh flushes the import
-        // queue so a queued compile surfaces inside the window, never
-        // behind it. A pending compile or requested reload is crossed
-        // only at DrainedScriptReload — the bounded instruction that
-        // unlocks once the pending state is proven; never UTF's
-        // unbounded WaitForDomainReload inside a command and never an
-        // unconditional RecompileScripts(false) unlock, which releases
-        // the runner's reload lock even when nothing is queued. The
-        // instruction the nested enumerator produces is yielded DIRECTLY
-        // from the caller's own top level through its MoveNext relay —
-        // a nested yield would never reach Perform — and the whole
-        // sequence is idempotent: a crossed reload resumes the caller's
-        // enumerator at its yield with every local reset (or replays the
-        // command), so the caller rebuilds the drain when it arrives
-        // null rather than relaying a dead reference.
-        private static IEnumerator DrainEditorState(string phase)
-        {
-            AssetDatabase.Refresh();
-            var deadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            var nextRefreshAt = double.NegativeInfinity;
-            var quietAt = -1.0;
-            for (;;)
-            {
-                if (EditorApplication.timeSinceStartup >= deadline)
-                {
-                    Assert.Fail(
-                        "At03NoDuplicatesTests." + phase +
-                        " timed out after " + WaitTimeoutSec +
-                        " s draining the armed editor state " +
-                        "(scriptReloadRequested: " + ScriptReloadRequested() +
-                        ", isCompiling: " + EditorApplication.isCompiling +
-                        ", isUpdating: " + EditorApplication.isUpdating + ")");
-                }
-                if (ReloadPending())
-                {
-                    // A running or requested compile ends in a reload
-                    // queued behind the runner's lock — cross it at the
-                    // bounded sanctioned boundary, never hand it on.
-                    quietAt = -1.0;
-                    yield return new DrainedScriptReload(
-                        phase, WaitTimeoutSec);
-                    continue;
-                }
-                if (EditorApplication.isUpdating)
-                {
-                    // An import still in flight may surface a compile —
-                    // no quiet counts while it runs.
-                    quietAt = -1.0;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup;
-                }
-                else if (EditorApplication.timeSinceStartup - quietAt >=
-                         QuietSettleSec)
-                {
-                    break;
-                }
-                if (EditorApplication.timeSinceStartup >= nextRefreshAt)
-                {
-                    AssetDatabase.Refresh();
-                    nextRefreshAt = EditorApplication.timeSinceStartup + 1.0;
-                }
-                yield return null;
-            }
-            AssertDrainedEditorState(phase);
-        }
-
-        // The terminal clean-state proof: the project compiled clean, no
-        // compile in flight and no script reload still armed behind the
-        // runner's lock — a leftover here is this fixture's failure,
-        // never a later suite index's.
-        private static void AssertDrainedEditorState(string phase)
-        {
-            Assert.IsFalse(EditorUtility.scriptCompilationFailed,
-                "At03NoDuplicatesTests." + phase +
-                ": the project did not compile clean");
-            Assert.IsFalse(EditorApplication.isCompiling,
-                "At03NoDuplicatesTests." + phase +
-                ": a script compile is still running");
-            Assert.IsFalse(ScriptReloadRequested(),
-                "At03NoDuplicatesTests." + phase +
-                ": a script reload is still pending");
-        }
-
-        // The bounded reload-crossing instruction — the
-        // WaitForDomainReload.Perform wait with a deadline, run by UTF
-        // through the IEditModeTestYieldInstruction interface so
-        // ExpectDomainReload arms the runner's reload bookkeeping
-        // exactly as with UTF's own instructions. It is yielded only
-        // after ReloadPending() proved a real reload is armed, so the
-        // unlock below always meets a queued reload and can never strand
-        // the lock released on an idle Editor — the failure mode of the
-        // unconditional RecompileScripts(false) unlock it replaces. The
-        // one path where no reload can follow — a failed compile —
-        // re-locks before failing.
-        private sealed class DrainedScriptReload : IEditModeTestYieldInstruction
-        {
-            private readonly string m_phase;
-            private readonly double m_timeoutSec;
-
-            internal DrainedScriptReload(string phase, double timeoutSec)
-            {
-                m_phase = phase;
-                m_timeoutSec = timeoutSec;
-            }
-
-            public bool ExpectDomainReload => true;
-            public bool ExpectedPlaymodeState => false;
-
-            public IEnumerator Perform()
-            {
-                // UTF yields the same first frame: the runner must see
-                // the yielded instruction and arm its expected-domain-
-                // reload bookkeeping before the reload can start.
-                yield return null;
-
-                var deadline =
-                    EditorApplication.timeSinceStartup + m_timeoutSec;
-
-                AssetDatabase.Refresh();
-                EditorApplication.UnlockReloadAssemblies();
-
-                // Wait out the armed state as WaitForDomainReload.Perform
-                // does — while a script reload stays requested or a
-                // compile runs — but bounded: the reload itself kills
-                // the domain mid-wait, so a deadline expiry can only
-                // mean the proven pending state never crossed.
-                while (ReloadPending())
-                {
-                    if (EditorApplication.timeSinceStartup >= deadline)
-                    {
-                        EditorApplication.LockReloadAssemblies();
-                        Assert.Fail(
-                            "At03NoDuplicatesTests." + m_phase +
-                            " timed out after " + m_timeoutSec +
-                            " s: the proven pending reload never crossed");
-                    }
-                    yield return null;
-                }
-
-                if (EditorUtility.scriptCompilationFailed)
-                {
-                    EditorApplication.LockReloadAssemblies();
-                    Assert.Fail(
-                        "At03NoDuplicatesTests." + m_phase +
-                        ": script compilation failed");
-                }
-            }
-        }
-
+        private static IEnumerator DrainEditorState(string phase) =>
+            EditorDrain.Run("At03NoDuplicatesTests." + phase);
         // ── Artifact fixtures ───────────────────────────────────────────
 
         private static string PhysicalPath(string assetPath) =>
@@ -2723,10 +2522,10 @@ namespace OpWeave.UnityAdapter.Tests
                 // The bounded sanctioned crossing (T-W2.4-07): only a
                 // reload proven pending is waited on, with a deadline —
                 // never UTF's unbounded WaitForDomainReload.
-                if (ReloadPending())
+                if (EditorDrain.ReloadPending())
                 {
-                    yield return new DrainedScriptReload(
-                        "adopt-group-mid", WaitTimeoutSec);
+                    yield return new EditorDrain.DrainedScriptReload(
+                        "At03NoDuplicatesTests.adopt-group-mid");
                 }
             }
             Assert.IsFalse(DomainSentinelAlive,
@@ -2761,10 +2560,10 @@ namespace OpWeave.UnityAdapter.Tests
                 // The bounded sanctioned crossing (T-W2.4-07): only a
                 // reload proven pending is waited on, with a deadline —
                 // never UTF's unbounded WaitForDomainReload.
-                if (ReloadPending())
+                if (EditorDrain.ReloadPending())
                 {
-                    yield return new DrainedScriptReload(
-                        "disturbed-group-mid", WaitTimeoutSec);
+                    yield return new EditorDrain.DrainedScriptReload(
+                        "At03NoDuplicatesTests.disturbed-group-mid");
                 }
             }
             Assert.IsFalse(DomainSentinelAlive,
@@ -3150,10 +2949,10 @@ namespace OpWeave.UnityAdapter.Tests
                 // The bounded sanctioned crossing (T-W2.4-07): only a
                 // reload proven pending is waited on, with a deadline —
                 // never UTF's unbounded WaitForDomainReload.
-                if (ReloadPending())
+                if (EditorDrain.ReloadPending())
                 {
-                    yield return new DrainedScriptReload(
-                        "upm-adopt-install", WaitTimeoutSec);
+                    yield return new EditorDrain.DrainedScriptReload(
+                        "At03NoDuplicatesTests.upm-adopt-install");
                 }
             }
             Assert.IsFalse(DomainSentinelAlive,
@@ -3194,10 +2993,10 @@ namespace OpWeave.UnityAdapter.Tests
                 // The bounded sanctioned crossing (T-W2.4-07): only a
                 // reload proven pending is waited on, with a deadline —
                 // never UTF's unbounded WaitForDomainReload.
-                if (ReloadPending())
+                if (EditorDrain.ReloadPending())
                 {
-                    yield return new DrainedScriptReload(
-                        "upm-reexec-mid", WaitTimeoutSec);
+                    yield return new EditorDrain.DrainedScriptReload(
+                        "At03NoDuplicatesTests.upm-reexec-mid");
                 }
             }
             Assert.IsFalse(DomainSentinelAlive,
@@ -3229,10 +3028,10 @@ namespace OpWeave.UnityAdapter.Tests
                 // The bounded sanctioned crossing (T-W2.4-07): only a
                 // reload proven pending is waited on, with a deadline —
                 // never UTF's unbounded WaitForDomainReload.
-                if (ReloadPending())
+                if (EditorDrain.ReloadPending())
                 {
-                    yield return new DrainedScriptReload(
-                        "upm-reexec-install", WaitTimeoutSec);
+                    yield return new EditorDrain.DrainedScriptReload(
+                        "At03NoDuplicatesTests.upm-reexec-install");
                 }
             }
             Assert.IsFalse(DomainSentinelAlive,

@@ -196,9 +196,8 @@ namespace OpWeave.Core.Runtime
         // a FromStep port takes the producing step's resolved output type
         // exactly as the Plan recorded it (the §D4 item 6 product, never
         // re-resolved here), a FromInput port the bound workflow input's
-        // declared type (the first declaration, matching the D4 duplicate
-        // rule), a Constant or Default port the Operation's declared port
-        // type, and a Missing port none. A port without a statically known
+        // declared type, a Constant or Default port the Operation's declared
+        // port type, and a Missing port none. A port without a statically known
         // type simply has no entry, exactly like the compile-phase
         // StaticContext.StaticTypeOf answer; the context then leaves it
         // readable only as JsonValue.
@@ -206,7 +205,6 @@ namespace OpWeave.Core.Runtime
             RunExecution exec, PlanStep step, OperationDescriptor? descriptor)
         {
             var types = new Dictionary<string, string>(StringComparer.Ordinal);
-            var document = _coordinator.DocumentOf(exec.RunId);
             foreach (var pair in step.Inputs)
             {
                 switch (pair.Value)
@@ -221,18 +219,10 @@ namespace OpWeave.Core.Runtime
                         }
                         break;
                     case FromInput fromInput:
-                        if (document is not null)
+                        if (exec.Plan.InputTypes.TryGetValue(
+                                fromInput.InputId, out var inputType))
                         {
-                            for (var i = 0; i < document.Inputs.Count; i++)
-                            {
-                                if (string.Equals(
-                                        document.Inputs[i].Id, fromInput.InputId,
-                                        StringComparison.Ordinal))
-                                {
-                                    types[pair.Key] = document.Inputs[i].Type;
-                                    break;
-                                }
-                            }
+                            types[pair.Key] = inputType;
                         }
                         break;
                     case Constant _:
@@ -489,7 +479,7 @@ namespace OpWeave.Core.Runtime
         {
             // E4 step 1: resolve every input port from the Plan's InputSource
             // records (SPEC §E5); a missing produced value is OW-RUN-007.
-            var resolved = exec.Values.ResolveInputs(step, exec.Plan.Inputs);
+            var resolved = exec.Values.ResolveInputs(step, exec.Plan.EffectiveInputs);
             if (!resolved.Ok)
             {
                 FailStep(exec, step, rt, resolved.Diagnostics, diagnostics);
@@ -516,7 +506,7 @@ namespace OpWeave.Core.Runtime
             // straight from the Plan were committed in the journal's
             // creation session — a stale one loses its Ref 'handle' keys
             // at the declared Ref ports only.
-            if (exec.PlanSessionStale)
+            if (_coordinator.PlanSessionStale(exec.RunId))
             {
                 rt.Inputs = StripPlanInputs(exec, step, descriptor, rt.Inputs!);
             }
@@ -2712,16 +2702,6 @@ namespace OpWeave.Core.Runtime
                 return false;
             }
             exec.Values = restored.Value!;
-            // The session the Plan-side values were committed in — the
-            // journal's first record — decides whether the resolved
-            // execution inputs, constants and defaults still hold live
-            // handles; the step outputs' own provenance was applied
-            // inside Restore.
-            exec.PlanSessionStale =
-                snapshot.CreationSession is { } creationSession &&
-                !string.Equals(
-                    creationSession, _coordinator.EditorSessionId,
-                    StringComparison.Ordinal);
 
             var steps = snapshot.Steps;
             var inFlight = 0;
@@ -2865,7 +2845,7 @@ namespace OpWeave.Core.Runtime
             {
                 var step = plan.Steps[lastStep.Index];
                 var rt = exec.Step(step);
-                var resolved = exec.Values.ResolveInputs(step, plan.Inputs);
+                var resolved = exec.Values.ResolveInputs(step, plan.EffectiveInputs);
                 if (!resolved.Ok)
                 {
                     NeedsReviewRebuild(
@@ -2879,7 +2859,7 @@ namespace OpWeave.Core.Runtime
                         diagnostics);
                     return false;
                 }
-                rt.Inputs = exec.PlanSessionStale
+                rt.Inputs = _coordinator.PlanSessionStale(exec.RunId)
                     ? StripPlanInputs(
                         exec, step,
                         _operations.Find(step.OperationId, step.Version),
@@ -3094,17 +3074,6 @@ namespace OpWeave.Core.Runtime
 
             // True once the terminal outcome was applied — the Run is done.
             internal bool Finished { get; set; }
-
-            // True when the journal's first record — the session the
-            // Plan-side values (execution inputs, constants, defaults)
-            // were committed in — was stamped in another Editor session
-            // (SPEC §F4 item 4): their Ref 'handle' keys are dead and every
-            // input dictionary resolved from the Plan is stripped at the
-            // declared Ref ports. The §E5 store needs no flag: each output
-            // was already judged by its own producing record's session on
-            // rebuild, and a Waiting step's resumeToken is opaque
-            // operation data the discard never rewrites.
-            internal bool PlanSessionStale { get; set; }
 
             internal StepRuntime Step(PlanStep step)
             {

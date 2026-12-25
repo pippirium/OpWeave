@@ -287,7 +287,7 @@ namespace OpWeave.UnityAdapter.Tests
                         graph.syncedBytesHash == diskHash,
                         "the reconcile moves the baseline to the published revision");
                     Require(
-                        IntentFileOf(graph) is null ||
+                        IntentFileOf() is null ||
                             (string.Equals(
                                 IntentOutputHashOf(graph), diskHash,
                                 StringComparison.Ordinal) &&

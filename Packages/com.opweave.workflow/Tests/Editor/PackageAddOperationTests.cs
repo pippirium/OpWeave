@@ -196,9 +196,6 @@ namespace OpWeave.UnityAdapter.Tests
             return PackageAddEvidence.BuildSnapshot(id, source!, preState);
         }
 
-        private static ReconcileResult JudgeFor(string id, PackageInstallView now) =>
-            PackageAddEvidence.Judge(SnapshotFor(id, EmptyView()), now);
-
         // ---------- ValidateStatic ----------
 
         [Test]

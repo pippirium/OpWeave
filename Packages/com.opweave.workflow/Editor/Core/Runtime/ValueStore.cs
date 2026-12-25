@@ -196,9 +196,11 @@ namespace OpWeave.Core.Runtime
         /// <see cref="Constant"/>/<see cref="Default"/> supply their recorded
         /// value, <see cref="Missing"/> stays absent — never a JSON
         /// <c>null</c> (SPEC §A0.1), <see cref="FromInput"/> reads the named
-        /// member of the Plan's execution inputs (absent member → absent
-        /// input), and <see cref="FromStep"/> reads the producing step's
-        /// stored output — an unrecorded one is OW-RUN-007 (SPEC §E5 "値の欠落").
+        /// member of <paramref name="executionInputs"/> — the Plan's
+        /// <see cref="CompiledPlan.EffectiveInputs"/>, declared defaults
+        /// included (SPEC §A6; absent member → absent input) — and
+        /// <see cref="FromStep"/> reads the producing step's stored output —
+        /// an unrecorded one is OW-RUN-007 (SPEC §E5 "値の欠落").
         /// </summary>
         /// <exception cref="ArgumentNullException">
         /// <paramref name="step"/> or <paramref name="executionInputs"/> is null.

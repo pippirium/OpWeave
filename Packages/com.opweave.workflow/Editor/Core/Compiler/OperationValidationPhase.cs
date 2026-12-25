@@ -77,11 +77,11 @@ namespace OpWeave.Core.Compiler
     {
         private readonly RegistrySnapshot _snapshot;
         private readonly IReadOnlyList<RegistryChange>? _changes;
-        private readonly Func<string, IReadOnlyDictionary<string, InputValue>, StaticContext> _staticContextFactory;
+        private readonly Func<string, IReadOnlyDictionary<string, InputValue>, OperationDescriptor, StaticContext> _staticContextFactory;
 
         internal OperationValidationPhase(
             RegistrySnapshot snapshot,
-            Func<string, IReadOnlyDictionary<string, InputValue>, StaticContext> staticContextFactory,
+            Func<string, IReadOnlyDictionary<string, InputValue>, OperationDescriptor, StaticContext> staticContextFactory,
             IReadOnlyList<RegistryChange>? changes = null)
         {
             _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
@@ -153,8 +153,16 @@ namespace OpWeave.Core.Compiler
                 return;
             }
 
-            CheckParameters(context, node, index, descriptor);
-            ValidateStatic(context, node, path, registered);
+            if (context.Subworkflows.TryGetValue(node, out var boundary))
+            {
+                foreach (var diagnostic in boundary.Diagnostics)
+                {
+                    context.Report(diagnostic);
+                }
+            }
+
+            CheckParameters(context, node, index, context.DescriptorFor(node, descriptor)!);
+            ValidateStatic(context, node, registered);
         }
 
         // (id, version) resolution failure: OW-OP-001 for an id with no
@@ -272,6 +280,10 @@ namespace OpWeave.Core.Compiler
                 var memberPath = StructuralValidationPhase.MemberPath(portsPath, pair.Key);
                 if (!ports.TryGetValue(pair.Key, out var port))
                 {
+                    if (!context.ArePortsKnown(node))
+                    {
+                        continue;
+                    }
                     context.Report(ErrorCodes.Create(
                         ErrorCodes.OW_OP_005,
                         $"Parameter '{pair.Key}' is not an input port of operation '{node.Operation}' version {node.Version}.",
@@ -495,7 +507,7 @@ namespace OpWeave.Core.Compiler
         // the failed node (SPEC §D1 item 2) — cannot strip this node's
         // normalized values.
         private void ValidateStatic(
-            ValidationContext context, NodeModel node, string path, RegisteredOperation registered)
+            ValidationContext context, NodeModel node, RegisteredOperation registered)
         {
             // Constructor-checked invariant: every snapshot entry carries its
             // implementation instance, so the slot is always populated here.
@@ -526,7 +538,7 @@ namespace OpWeave.Core.Compiler
             {
                 diagnostics = implementation.ValidateStatic(
                     new StaticTypedContext(
-                        _staticContextFactory(node.Id, parameters),
+                        _staticContextFactory(node.Id, parameters, registered.Descriptor),
                         StaticTypedContext.StaticTypesFor(
                             context, node, registered.Descriptor)));
             }

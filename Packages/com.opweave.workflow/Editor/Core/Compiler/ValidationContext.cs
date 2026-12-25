@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using OpWeave.Core.Model;
+using OpWeave.Core.Operations;
 
 namespace OpWeave.Core.Compiler
 {
@@ -86,6 +87,43 @@ namespace OpWeave.Core.Compiler
         /// <summary>True when <paramref name="nodeId"/> is declared and not excluded.</summary>
         public bool IsNodeActive(string nodeId) =>
             IsDeclaredNode(nodeId) && !_excluded.Contains(nodeId);
+
+        /// <summary>
+        /// The resolved boundary of every <c>core.subworkflow</c> node (SPEC
+        /// §D9 item 2); empty for a document without one.
+        /// </summary>
+        public IReadOnlyDictionary<NodeModel, SubworkflowBoundary> Subworkflows
+        { get; internal set; } = new Dictionary<NodeModel, SubworkflowBoundary>();
+
+        /// <summary>
+        /// The Descriptor whose ports <paramref name="node"/> has: its
+        /// <paramref name="registered"/> one, or for a <c>core.subworkflow</c>
+        /// node the one carrying its child's ports.
+        /// </summary>
+        public OperationDescriptor? DescriptorFor(
+            NodeModel node, OperationDescriptor? registered) =>
+            Subworkflows.TryGetValue(node, out var boundary) ? boundary.Descriptor : registered;
+
+        /// <summary>
+        /// False for a <c>core.subworkflow</c> node whose child did not
+        /// resolve: a port it does not list is then unknown, not an OW-OP-005.
+        /// </summary>
+        public bool ArePortsKnown(NodeModel node) =>
+            !Subworkflows.TryGetValue(node, out var boundary) || boundary.Child is not null;
+
+        /// <summary>
+        /// The ports of a linked document (SPEC §D9 item 7) whose parameter value
+        /// is the child input's declared default. The Plan records such a value
+        /// as a <see cref="Default"/>, not a <see cref="Constant"/>.
+        /// </summary>
+        public ISet<PortRef> ChildDefaultPorts { get; internal set; } = new HashSet<PortRef>();
+
+        /// <summary>
+        /// The ports of a linked document fed by a child input that has neither a
+        /// supplier nor a default (SPEC §D9 item 7). They stay Missing: the
+        /// Descriptor default covers only a port the author left unconnected.
+        /// </summary>
+        public ISet<PortRef> ValuelessPorts { get; internal set; } = new HashSet<PortRef>();
 
         /// <summary>
         /// The execution order computed by the D5 graph phase (SPEC §D5): the

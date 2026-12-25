@@ -18,7 +18,7 @@ namespace OpWeave.Core.Compiler
     internal sealed class ControlFlowGraph
     {
         /// <summary>
-        /// One directed control-flow edge: it leaves <see cref="From"/> through the
+        /// One directed control-flow edge: it leaves its source node through the
         /// source node's <see cref="FromPort"/> control output and enters
         /// <see cref="To"/>. <see cref="DocumentIndex"/> is the edge's index in
         /// <see cref="WorkflowDocument.ControlEdges"/>, used for JsonPath
@@ -26,15 +26,13 @@ namespace OpWeave.Core.Compiler
         /// </summary>
         internal sealed class Edge
         {
-            internal Edge(Node from, string fromPort, Node to, int documentIndex)
+            internal Edge(string fromPort, Node to, int documentIndex)
             {
-                From = from;
                 FromPort = fromPort;
                 To = to;
                 DocumentIndex = documentIndex;
             }
 
-            public Node From { get; }
             public string FromPort { get; }
             public Node To { get; }
             public int DocumentIndex { get; }
@@ -116,7 +114,7 @@ namespace OpWeave.Core.Compiler
                 {
                     continue;
                 }
-                var graphEdge = new Edge(from, edge.FromPort, to, i);
+                var graphEdge = new Edge(edge.FromPort, to, i);
                 from.Outgoing.Add(graphEdge);
                 to.Incoming.Add(graphEdge);
             }

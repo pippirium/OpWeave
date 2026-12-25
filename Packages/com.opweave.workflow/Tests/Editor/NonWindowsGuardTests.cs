@@ -14,6 +14,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using OpWeave.Core;
 using OpWeave.Core.Compiler;
@@ -23,6 +24,7 @@ using OpWeave.Core.Recovery;
 using OpWeave.Core.Runtime;
 using OpWeave.UnityAdapter;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace OpWeave.UnityAdapter.Tests
 {
@@ -123,11 +125,10 @@ namespace OpWeave.UnityAdapter.Tests
             CleanupProbeArtifacts();
         }
 
-        // SPEC §E2 item 3 (decision D): the real start gate — the non-queued
-        // Accept's own exclusion probe and the queued Run's TryStartNext
-        // inside the update Tick — never starts a mutating Run off Windows;
-        // each outcome carries OW-RUN-002 and coordinator.lock is never
-        // opened or created.
+        // SPEC §E2 item 3 (decision D): neither a direct nor a queued execute
+        // is accepted off Windows, and a Run this session already queued never
+        // starts but can still be cancelled. Each refusal carries OW-RUN-002
+        // and coordinator.lock is never opened or created.
         [Test]
         public void MutatingRun_NotStarted_OwRun002()
         {
@@ -151,26 +152,24 @@ namespace OpWeave.UnityAdapter.Tests
                     Array.Empty<ControlEdge>());
 
                 CoordinatorRunLock.IsWindowsPlatform = false;
+                foreach (var queue in new[] { false, true })
+                {
+                    var refused = fixture.Host.AcceptRun(
+                        plan, doc, ActorKind.Agent, new AcceptOptions(null, queue));
+                    Assert.IsFalse(refused.Ok,
+                        "a mutating execute must be refused off Windows, queue: " + queue);
+                    AssertNonWindowsRefusal(refused.Diagnostics);
+                    Assert.IsFalse(
+                        Directory.Exists(Path.Combine(StoreRoot, "Runs")),
+                        "a refused execute persists no Run");
+                }
 
-                // The non-queued execute probes the exclusion before anything
-                // is persisted: refused with OW-RUN-002, and no Run exists.
-                var direct = fixture.Host.AcceptRun(
-                    plan, doc, ActorKind.Agent, RunnerHostFixture.Options());
-                Assert.IsFalse(direct.Ok,
-                    "a mutating execute must be refused off Windows");
-                AssertNonWindowsRefusal(direct.Diagnostics);
-                Assert.IsFalse(
-                    Directory.Exists(Path.Combine(StoreRoot, "Runs")),
-                    "a refused execute persists no Run");
-
-                // The queued Run is accepted — the queue never probes — then
-                // the start gate refuses to start it on every Tick.
+                CoordinatorRunLock.IsWindowsPlatform = true;
                 var queued = fixture.Host.AcceptRun(
                     plan, doc, ActorKind.Agent, new AcceptOptions(null, true));
-                Assert.IsTrue(queued.Ok,
-                    "the queued accept does not probe the exclusion: " +
-                    Describe(queued.Diagnostics));
+                Assert.IsTrue(queued.Ok, Describe(queued.Diagnostics));
                 var runId = queued.Value!.RunId;
+                CoordinatorRunLock.IsWindowsPlatform = false;
 
                 var tick = fixture.Host.Tick();
                 Assert.IsTrue(tick.Ok,
@@ -180,6 +179,16 @@ namespace OpWeave.UnityAdapter.Tests
                 Assert.AreEqual(
                     RunState.Queued, fixture.Host.Coordinator.StateOf(runId),
                     "the start gate never starts the mutating Run off Windows");
+
+                var cancelled = fixture.Host.Coordinator.Cancel(runId, "user request");
+                Assert.IsTrue(cancelled.Ok, Describe(cancelled.Diagnostics));
+                // A finished Run triggers the retention pass, which needs the lock.
+                LogAssert.Expect(LogType.Error, new Regex(
+                    "OpWeave: the Run retention pass failed: OW-RUN-002"));
+                fixture.Host.Tick();
+                Assert.AreEqual(
+                    RunState.Cancelled, fixture.Host.Coordinator.StateOf(runId),
+                    "the waiting Run can be cancelled off Windows");
                 Assert.IsFalse(
                     fixture.Events.Contains("execute:" + MarkerOp),
                     "the Run's step never executed");

@@ -114,7 +114,6 @@ namespace OpWeave.UnityAdapter.Tests
             var snapshot = fixture.Snapshot();
             var report = UnityWorkflowCompiler.Create(
                     snapshot,
-                    (nodeId, parameters) => new StubStaticContext(nodeId, parameters),
                     fixture.Probe,
                     new StubPlanProvenance(),
                     editorState)
@@ -511,7 +510,6 @@ namespace OpWeave.UnityAdapter.Tests
             var snapshot = fixture.Snapshot();
             var compiler = UnityWorkflowCompiler.Create(
                 snapshot,
-                (nodeId, parameters) => new StubStaticContext(nodeId, parameters),
                 fixture.Probe,
                 new StubPlanProvenance());
             var before = ProjectState();

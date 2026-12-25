@@ -20,10 +20,11 @@ namespace OpWeave.Core.Tests
     internal sealed class FaultInjectionManifestTests
     {
         // SPEC §I: the standard Operation catalog — 32 mutation rows in
-        // scope, 4 read-only/sentinel rows excluded with reasons.
+        // scope, 5 read-only, sentinel or compile-time rows excluded
+        // with reasons.
         private static readonly string[] StandardOperationIds =
         {
-            "core.start",
+            "core.start", "core.subworkflow",
             "unity.asset.copy", "unity.asset.create_folder",
             "unity.asset.create_material", "unity.asset.create_scriptable_object",
             "unity.asset.delete", "unity.asset.find", "unity.asset.import",
@@ -95,7 +96,7 @@ namespace OpWeave.Core.Tests
                 "the manifest must cover every standard Operation");
             Assert.AreEqual(32,
                 m.Operations.Count(o => o.Mutation), "mutation rows");
-            Assert.AreEqual(4,
+            Assert.AreEqual(5,
                 m.Operations.Count(o => !o.Mutation), "excluded rows");
         }
 

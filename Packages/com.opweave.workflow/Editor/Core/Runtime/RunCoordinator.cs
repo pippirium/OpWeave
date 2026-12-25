@@ -337,6 +337,12 @@ namespace OpWeave.Core.Runtime
                 return Failure(ErrorCodes.Create(
                     ErrorCodes.OW_RUN_002, "The Run waiting queue is full."));
             }
+            // SPEC §E2 item 3 "v1 の対象外の OS": the start gate can never pass
+            // there, so queue: true is refused too instead of waiting forever.
+            if (CoordinatorRunLock.UnsupportedOsRefusal() is { } unsupported)
+            {
+                return Failure(unsupported);
+            }
             // SPEC §E2 items 2–3: a non-queued execute is refused while ANY
             // process holds the exclusion — the process-local run list cannot
             // see a second Editor's live owner — so the OS exclusion is probed
@@ -951,6 +957,10 @@ namespace OpWeave.Core.Runtime
                 EndJournaled = snapshot.Ended,
                 JournaledTerminal = snapshot.Ended ? snapshot.State : (RunState?)null,
                 HeldLock = held,
+                PlanSessionStale =
+                    snapshot.CreationSession is { } creationSession &&
+                    !string.Equals(
+                        creationSession, _editorSessionId, StringComparison.Ordinal),
                 RecoveryEnvironmentVerificationPending =
                     !snapshot.Ended &&
                     (state == RunState.Queued || state == RunState.AwaitingApproval),
@@ -1285,15 +1295,6 @@ namespace OpWeave.Core.Runtime
         internal bool HasJournaledEnd(string runId) => Find(runId)?.EndJournaled ?? false;
 
         /// <summary>
-        /// The terminal state the journaled <c>run_finished</c> record
-        /// carries — the outcome the single writer actually made durable,
-        /// which a refused artifact finalization may have replaced with
-        /// Failed — or null while no terminal record reached the store.
-        /// </summary>
-        internal RunState? JournaledTerminalOf(string runId) =>
-            Find(runId)?.JournaledTerminal;
-
-        /// <summary>
         /// The run loop's journaled-end convergence for a failed
         /// <see cref="EndRun"/> that reached the store: applies the durable
         /// terminal the single writer recorded — never the requested
@@ -1613,16 +1614,16 @@ namespace OpWeave.Core.Runtime
         internal CompiledPlan? PlanOf(string runId) => Find(runId)?.Plan;
 
         /// <summary>
-        /// The workflow document bound to a known Run's Plan at acceptance,
-        /// or null — the run loop's authority for a <see cref="FromInput"/>
-        /// port's SPEC §0.6 SG-06 static type (the bound workflow input's
-        /// declared type).
+        /// Whether a known Run was accepted in another Editor session, so the
+        /// Ref <c>handle</c> keys of its Plan-side values — execution inputs,
+        /// constants and defaults — are dead (SPEC §F4 item 4). The adoption
+        /// decides it, so a Run that was still queued or waiting for approval
+        /// is covered like a started one. Step outputs are judged by their own
+        /// producing record instead, and a resumeToken is opaque Operation data
+        /// the discard never rewrites.
         /// </summary>
-        internal WorkflowDocument? DocumentOf(string runId) =>
-            Find(runId) is { } run &&
-                _boundDocuments.TryGetValue(run.Plan.PlanId, out var document)
-                    ? document
-                    : null;
+        internal bool PlanSessionStale(string runId) =>
+            Find(runId)?.PlanSessionStale ?? false;
 
         /// <summary>
         /// The run loop's write-ahead seam (SPEC §E4): appends one journal
@@ -2861,6 +2862,8 @@ namespace OpWeave.Core.Runtime
             internal RunState State { get; set; }
             internal long NextSeq { get; set; }
             internal CoordinatorRunLock? HeldLock { get; set; }
+            // The journal's first record carries another Editor session.
+            internal bool PlanSessionStale { get; set; }
             internal bool EndJournaled { get; set; }
             // The terminal state the journaled run_finished record carries —
             // the outcome the single writer made durable, which a refused

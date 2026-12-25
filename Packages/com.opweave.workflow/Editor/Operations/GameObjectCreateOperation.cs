@@ -122,7 +122,7 @@ namespace OpWeave.Operations
             var primitive = PrimitiveOf(ctx);
             if (!IsKnownPrimitive(primitive))
             {
-                return StepResult.Failed(BadPrimitive(primitive));
+                return StepResult.Failed(BadPrimitive());
             }
             var resolved = ResolvePlacement(ctx);
             if (!resolved.Ok)
@@ -389,7 +389,7 @@ namespace OpWeave.Operations
         private static bool IsKnownPrimitive(string primitive) =>
             GameObjectEvidence.ExpectedComponents(primitive).Length != 0;
 
-        private static Diagnostic BadPrimitive(string primitive) =>
+        private static Diagnostic BadPrimitive() =>
             ErrorCodes.Create(
                 ErrorCodes.OW_OP_006,
                 "The primitive must be one of none, cube, sphere, capsule, " +

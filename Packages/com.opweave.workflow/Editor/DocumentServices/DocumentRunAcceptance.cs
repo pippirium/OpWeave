@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Collections.Generic;
+using System.Linq;
 using OpWeave.Core;
 using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
@@ -107,9 +108,13 @@ namespace OpWeave.DocumentServices
                 new AcceptOptions(plan.PlanHash, Queue: true));
             if (!accepted.Ok || accepted.Value is null)
             {
+                // The action surfaces display the message alone.
+                var reasons = accepted.Diagnostics
+                    .Where(diagnostic => diagnostic.Severity == Severity.Error)
+                    .Select(diagnostic => diagnostic.Code + " " + diagnostic.Message);
                 return new DocumentRunAcceptResult(
                     false,
-                    "Run was refused at acceptance.",
+                    "Run was refused at acceptance: " + string.Join("; ", reasons),
                     accepted.Diagnostics);
             }
             var handle = accepted.Value;

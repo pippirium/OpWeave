@@ -148,7 +148,7 @@ namespace OpWeave.UnityAdapter
                     registered?.ResolvedCommit,
                     ConstantInputs(step),
                     BoundInputs(step),
-                    ResolvedInputs(step, plan.Inputs)));
+                    ResolvedInputs(step, plan.EffectiveInputs)));
             }
             return new RunApprovalDetail(
                 runId, plan.WorkflowId, plan.PlanHash, deadlineUtc, nodes,
@@ -201,15 +201,17 @@ namespace OpWeave.UnityAdapter
 
         // The value every workflow-input-bound port executes with, read from
         // the Plan the approval is bound to (SPEC §H4 item 3): the bound
-        // input's member of the Plan's execution inputs — the same
+        // input's member of the Plan's effective inputs — the same
         // resolution the run loop's ValueStore applies (SPEC §E5). A supplied
         // member is the value verbatim — an explicit JSON null stays a
-        // present value, never Missing (SPEC §A0.1) — and an absent member
-        // is Missing. The Plan fixes these values (execution inputs are a
-        // planHash input), so the presented value is exactly the approved
-        // one. A credential-bearing Git URL cannot be here either: §G8.1
-        // rejects it before the Plan exists, and unity.package.add's id
-        // port is ConstantOnly, so no workflow-input binding can feed one.
+        // present value, never Missing (SPEC §A0.1) — an omitted one is its
+        // declared default (SPEC §A6), and an input with neither is Missing.
+        // The Plan fixes these values (execution inputs and the resolved
+        // workflow are planHash inputs), so the presented value is exactly
+        // the approved one. A credential-bearing Git URL cannot be here
+        // either: §G8.1 rejects it before the Plan exists, and
+        // unity.package.add's id port is ConstantOnly, so no workflow-input
+        // binding can feed one.
         private static IReadOnlyDictionary<string, InputValue> ResolvedInputs(
             PlanStep step, JsonValue executionInputs)
         {

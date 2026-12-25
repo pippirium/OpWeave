@@ -108,9 +108,6 @@ namespace OpWeave.LegacyEditor
         /// <summary>The Operation id of the StartNode (SPEC §H9 仕様 2, appendix I).</summary>
         internal const string StartOperationId = "core.start";
 
-        /// <summary>The §A4 id grammar bound a generated node id stays inside.</summary>
-        internal const int MaxNodeIdLength = 64;
-
         // The number of document nodes carrying the StartNode Operation —
         // §H9 仕様 2's zero/one/many cases.
         internal static int StartCount(WorkflowDocument document)

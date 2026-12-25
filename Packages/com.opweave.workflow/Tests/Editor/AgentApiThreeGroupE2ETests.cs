@@ -10,13 +10,13 @@
 // LiveRequirements seam), the same seams the production installer binds —
 // no Pipeline boundary, no synthetic Operation stand-ins. Every asset the
 // workflow creates lives under one unique Assets/ folder the teardown
-// removes, and every wait is bounded by a deadline.
+// removes, and every wait is bounded by a deadline. The §H4 approval
+// boundary is covered by AgentFourGroupE2ETests.
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.AgentApi;
@@ -32,15 +32,13 @@ using UnityEngine.TestTools;
 namespace OpWeave.UnityAdapter.Tests
 {
     [TestFixture]
-    internal sealed class AgentApiThreeGroupE2ETests
+    internal sealed partial class AgentApiThreeGroupE2ETests
     {
         // The deadline for the run-drive loop — generous for a slow CI box;
         // every operation in the workflow is Immediate and finishes in one
         // tick, so reaching this bound is a failure, not a slow pass.
         private const double DeadlineSeconds = 120.0;
         private const int MaxTicks = 1000;
-        private const string ApprovalHintText =
-            "Approval is required in the Unity Run Viewer.";
 
         private string _root = string.Empty;
         private string _tag = string.Empty;
@@ -123,79 +121,8 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
-        // ── fixture-entry drain (T-W2.4-13) ────────────────────────────
-        //
-        // BuildService drives a real production Registry build, which
-        // reads the §C3 stage-1 live Editor compile state — so a compile
-        // a predecessor fixture left queued behind the runner's reload
-        // lock (isCompiling still false, IsScriptReloadRequested already
-        // armed) hands the first live build a stale stage 1. The
-        // UnitySetUp drain below is the fixture-entry half of the
-        // At01AgentStepsTests DrainEditorState idiom (T-W2.4-07): a
-        // pending compile or requested reload is crossed only at the
-        // bounded DrainedScriptReload boundary, and everything else
-        // settles on bounded plain frames inside the QuietSettle
-        // window — before the test body runs at all.
-        private const double WaitTimeoutSec = 240.0;
-        private const double QuietSettleSec = 5.0;
-
-        // The pending-request flag WaitForDomainReload.Perform polls —
-        // Unity exposes it only to its own test framework
-        // (InternalEditorUtility is an internal class), so the drain
-        // reaches it through reflection (the At01AgentStepsTests probe,
-        // T-W2.4-07). A reload already armed behind the runner's reload
-        // lock surfaces here while isCompiling is false — the deferred
-        // state an isCompiling-only check misses.
-        private const string ScriptReloadProbeType =
-            "UnityEditorInternal.InternalEditorUtility";
-        private const string ScriptReloadProbeMethod =
-            "IsScriptReloadRequested";
-
-        private static readonly MethodInfo? s_scriptReloadRequested =
-            typeof(EditorApplication).Assembly
-                .GetType(ScriptReloadProbeType)
-                ?.GetMethod(
-                    ScriptReloadProbeMethod,
-                    BindingFlags.Static | BindingFlags.Instance |
-                    BindingFlags.Public | BindingFlags.NonPublic,
-                    binder: null,
-                    types: Type.EmptyTypes,
-                    modifiers: null);
-
-        // Non-null and shaped as OneTimeSetUp proved — the fixture does
-        // not run at all on a Unity version whose probe is absent.
-        private static bool ScriptReloadRequested() =>
-            (bool)s_scriptReloadRequested!.Invoke(null, null)!;
-
-        // The state a queued compile/reload reports while the runner's
-        // lock holds it: a running script compile always ends in a reload
-        // queued behind the lock, and a requested reload is already
-        // pending — either is one the drain must cross, never ride into
-        // a live build below.
-        private static bool ReloadPending() =>
-            ScriptReloadRequested() || EditorApplication.isCompiling;
-
-        // The pending probe the drain trusts is only as strong as its
-        // shape: prove it once up front (the At01AgentStepsTests pattern,
-        // T-W2.4-07) so the fixture fails here — before any test —
-        // instead of silently degrading to an isCompiling-only check
-        // that misses a requested reload armed behind the lock.
         [OneTimeSetUp]
-        public void OneTimeSetUp()
-        {
-            var probe = s_scriptReloadRequested;
-            if (probe is null ||
-                !probe.IsStatic ||
-                probe.GetParameters().Length != 0 ||
-                probe.ReturnType != typeof(bool))
-            {
-                Assert.Fail(
-                    "the domain-reload pending probe is unavailable on " +
-                    "this Unity version — the setup cannot prove a " +
-                    "deferred reload is drained");
-            }
-        }
-
+        public void OneTimeSetUp() => EditorDrain.RequireReloadProbe();
         // The fixture-entry guard: every test starts on a proven-quiet
         // Editor, so the production stage-1 read inside the live build
         // can never go stale on a predecessor's queued compile.
@@ -218,160 +145,8 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
-        // The contract the fixture hands each of its tests: no pending
-        // script reload, no compile or import in flight and a clean
-        // compile. A pending compile or requested reload is crossed only
-        // at DrainedScriptReload — the bounded instruction that unlocks
-        // once the pending state is proven — and everything else settles
-        // on bounded plain frames. A queued compile surfaces as
-        // isCompiling a frame or two after Refresh returns, so the wait
-        // only trusts a sustained quiet spell (the QuietSettle
-        // convention): quiet flags reset on every busy frame and a
-        // periodic Refresh flushes the import queue so a queued compile
-        // surfaces inside the window, never behind it. The instruction
-        // the nested enumerator produces is yielded DIRECTLY from the
-        // setup's own top level through the caller's MoveNext relay — a
-        // nested yield would never reach Perform — and the whole
-        // sequence is idempotent: a crossed reload resumes the caller's
-        // enumerator at its yield with every local reset, so the caller
-        // rebuilds the drain when it arrives null rather than relaying a
-        // dead reference.
-        private static IEnumerator DrainEditorState(string phase)
-        {
-            AssetDatabase.Refresh();
-            var deadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            var nextRefreshAt = double.NegativeInfinity;
-            var quietAt = -1.0;
-            for (;;)
-            {
-                if (EditorApplication.timeSinceStartup >= deadline)
-                {
-                    Assert.Fail(
-                        "AgentApiThreeGroupE2ETests." + phase +
-                        " timed out after " + WaitTimeoutSec +
-                        " s draining the armed editor state " +
-                        "(scriptReloadRequested: " + ScriptReloadRequested() +
-                        ", isCompiling: " + EditorApplication.isCompiling +
-                        ", isUpdating: " + EditorApplication.isUpdating + ")");
-                }
-                if (ReloadPending())
-                {
-                    // A running or requested compile ends in a reload
-                    // queued behind the runner's lock — cross it at the
-                    // bounded sanctioned boundary, never hand it on.
-                    quietAt = -1.0;
-                    yield return new DrainedScriptReload(
-                        phase, WaitTimeoutSec);
-                    continue;
-                }
-                if (EditorApplication.isUpdating)
-                {
-                    // An import still in flight may surface a compile —
-                    // no quiet counts while it runs.
-                    quietAt = -1.0;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup;
-                }
-                else if (EditorApplication.timeSinceStartup - quietAt >=
-                         QuietSettleSec)
-                {
-                    break;
-                }
-                if (EditorApplication.timeSinceStartup >= nextRefreshAt)
-                {
-                    AssetDatabase.Refresh();
-                    nextRefreshAt = EditorApplication.timeSinceStartup + 1.0;
-                }
-                yield return null;
-            }
-            AssertDrainedEditorState(phase);
-        }
-
-        // The terminal clean-state proof: the project compiled clean, no
-        // compile in flight and no script reload still armed behind the
-        // runner's lock — a leftover here is this fixture's failure,
-        // never a later suite index's.
-        private static void AssertDrainedEditorState(string phase)
-        {
-            Assert.IsFalse(EditorUtility.scriptCompilationFailed,
-                "AgentApiThreeGroupE2ETests." + phase +
-                ": the project did not compile clean");
-            Assert.IsFalse(EditorApplication.isCompiling,
-                "AgentApiThreeGroupE2ETests." + phase +
-                ": a script compile is still running");
-            Assert.IsFalse(ScriptReloadRequested(),
-                "AgentApiThreeGroupE2ETests." + phase +
-                ": a script reload is still pending");
-        }
-
-        // The bounded reload-crossing instruction — the
-        // WaitForDomainReload.Perform wait with a deadline, run by UTF
-        // through the IEditModeTestYieldInstruction interface so
-        // ExpectDomainReload arms the runner's reload bookkeeping
-        // exactly as with UTF's own instructions. It is yielded only
-        // after ReloadPending() proved a real reload is armed, so the
-        // unlock below always meets a queued reload and can never strand
-        // the lock released on an idle Editor — the failure mode of the
-        // unconditional RecompileScripts(false) unlock the drain idiom
-        // replaces. The one path where no reload can follow — a failed
-        // compile — re-locks before failing.
-        private sealed class DrainedScriptReload : IEditModeTestYieldInstruction
-        {
-            private readonly string m_phase;
-            private readonly double m_timeoutSec;
-
-            internal DrainedScriptReload(string phase, double timeoutSec)
-            {
-                m_phase = phase;
-                m_timeoutSec = timeoutSec;
-            }
-
-            public bool ExpectDomainReload => true;
-            public bool ExpectedPlaymodeState => false;
-
-            public IEnumerator Perform()
-            {
-                // UTF yields the same first frame: the runner must see
-                // the yielded instruction and arm its expected-domain-
-                // reload bookkeeping before the reload can start.
-                yield return null;
-
-                var deadline =
-                    EditorApplication.timeSinceStartup + m_timeoutSec;
-
-                AssetDatabase.Refresh();
-                EditorApplication.UnlockReloadAssemblies();
-
-                // Wait out the armed state as WaitForDomainReload.Perform
-                // does — while a script reload stays requested or a
-                // compile runs — but bounded: the reload itself kills
-                // the domain mid-wait, so a deadline expiry can only
-                // mean the proven pending state never crossed.
-                while (ReloadPending())
-                {
-                    if (EditorApplication.timeSinceStartup >= deadline)
-                    {
-                        EditorApplication.LockReloadAssemblies();
-                        Assert.Fail(
-                            "AgentApiThreeGroupE2ETests." + m_phase +
-                            " timed out after " + m_timeoutSec +
-                            " s: the proven pending reload never crossed");
-                    }
-                    yield return null;
-                }
-
-                if (EditorUtility.scriptCompilationFailed)
-                {
-                    EditorApplication.LockReloadAssemblies();
-                    Assert.Fail(
-                        "AgentApiThreeGroupE2ETests." + m_phase +
-                        ": script compilation failed");
-                }
-            }
-        }
-
+        private static IEnumerator DrainEditorState(string phase) =>
+            EditorDrain.Run("AgentApiThreeGroupE2ETests." + phase);
         // ── the §1.1 completion flow over the three P2 groups ────────────────
 
         [UnityTest]
@@ -543,113 +318,6 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.IsTrue(
                 UnityEditor.PrefabUtility.IsAnyPrefabInstanceRoot(probe!),
                 "the GameObject must be the connected Prefab instance");
-        }
-
-        // ── the §H4 approval boundary of item 2 ─────────────────────────────
-
-        [Test]
-        public void ApprovalRequiringNode_StopsAwaitingApproval_AgentCannotApprove()
-        {
-            var api = BuildService(out var host);
-
-            var workflow = ApprovalWorkflow(_assetsRoot);
-
-            // validate_workflow reports the approval the Plan requires —
-            // the asset.delete effect is Ask for the Agent under §H4.
-            var validated = api.ValidateWorkflow(
-                new ValidateWorkflowRequest(workflow, Path: null));
-            AssertOk(validated, "validate_workflow");
-            var summary = (JObject)validated.Data!;
-            var planHash = (string?)summary["planHash"];
-            Assert.IsNotNull(planHash, "validate_workflow must answer a planHash");
-            var approvals = summary["approvals"] as JArray;
-            Assert.IsNotNull(approvals,
-                "the Plan summary must carry the approvals list");
-            Assert.That(approvals!, Has.Count.EqualTo(1),
-                "the Plan must carry the single delete approval: " +
-                summary.ToString(Newtonsoft.Json.Formatting.None));
-            var approval = (JObject)approvals![0]!;
-            Assert.AreEqual("gone", (string?)approval["nodeId"]);
-            Assert.AreEqual("asset.delete", (string?)approval["effect"]);
-
-            // execute_workflow admits the Run — and it stops in
-            // AwaitingApproval before any step, as §H4 requires.
-            var executed = api.ExecuteWorkflow(
-                new ExecuteWorkflowRequest(
-                    workflow, Path: null, Inputs: null, ExpectedPlanHash: planHash));
-            AssertOk(executed, "execute_workflow");
-            var execData = (JObject)executed.Data!;
-            Assert.AreEqual("awaiting_approval", (string?)execData["state"],
-                "an approval-bearing Plan must enter AwaitingApproval at admission");
-            var runId = (string?)execData["runId"];
-            Assert.IsNotNull(runId, "execute_workflow must answer the runId");
-
-            // get_run_status shows the pending approval and the GUI hint —
-            // the only approval surface the Agent ever sees.
-            var status = api.GetRunStatus(new GetRunStatusRequest(runId));
-            AssertOk(status, "get_run_status");
-            var statusData = (JObject)status.Data!;
-            Assert.AreEqual("awaiting_approval", (string?)statusData["state"]);
-            Assert.That(statusData["approvals"] as JArray, Is.Not.Null.And.Count.GreaterThan(0),
-                "the status must list the pending approval");
-            Assert.AreEqual(ApprovalHintText, (string?)statusData["hint"],
-                "the hint must direct the Agent to the Unity Run Viewer");
-
-            // Nothing the Agent can call moves the Run forward: no tick,
-            // no status read, no command admits the step. The fixture host
-            // is driven three times to prove the wait is real, not a race.
-            for (var i = 0; i < 3; i++)
-            {
-                var tick = host.Tick();
-                Assert.IsTrue(tick.Ok, "host tick failed: " + Describe(tick.Diagnostics));
-            }
-            Assert.AreEqual(RunState.AwaitingApproval, host.Coordinator.StateOf(runId!),
-                "the Run must still be waiting for a human");
-            var again = api.GetRunStatus(new GetRunStatusRequest(runId));
-            Assert.AreEqual("awaiting_approval",
-                (string?)((JObject)again.Data!)["state"]);
-
-            // SPEC §H4 item 5: the Agent surface has no approve/reject or
-            // NeedsReview-resolution member at all — the Run cannot be
-            // self-approved because no such command exists to call.
-            var offenders = typeof(AgentApiService)
-                .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
-                .Select(m => m.Name)
-                .Where(n =>
-                    n.Contains("Approv", StringComparison.OrdinalIgnoreCase) ||
-                    n.Contains("Reject", StringComparison.OrdinalIgnoreCase) ||
-                    n.Contains("Resolve", StringComparison.OrdinalIgnoreCase) ||
-                    n.Contains("Review", StringComparison.OrdinalIgnoreCase) ||
-                    n.Contains("Decide", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            Assert.That(offenders, Is.Empty,
-                "AgentApiService must expose no approval or review decision member: " +
-                string.Join(", ", offenders));
-
-            // SPEC §0.6 SG-14: the Agent's own cancel command cannot end the
-            // approval wait either — cancel_workflow accepts only
-            // Queued/Running/Waiting/Suspended, and AwaitingApproval is
-            // refused OW-RUN-014 without touching state, approval or journal.
-            var cancelled = api.CancelWorkflow(new CancelWorkflowRequest(runId));
-            Assert.IsFalse(cancelled.Ok,
-                "cancel_workflow on AwaitingApproval must be refused");
-            var refusal = (JObject)cancelled.ToWire()["errors"]![0]!;
-            Assert.AreEqual("OW-RUN-014", (string?)refusal["code"]);
-            Assert.AreEqual("error", (string?)refusal["severity"]);
-            Assert.AreEqual(false, (bool?)refusal["retryable"]);
-            Assert.AreEqual(RunState.AwaitingApproval, host.Coordinator.StateOf(runId!),
-                "the refused cancel must leave the Run waiting for a human");
-
-            // The sanctioned end is the human decision: the approval service
-            // the Run Viewer drives rejects the pending approval (SPEC §E2
-            // IRunCoordinator.Reject — human only), and the Run ends
-            // cancelled without having run a step.
-            var rejected = host.Approvals.Reject(runId!, planHash!, "e2e: not approved");
-            Assert.IsTrue(rejected.Ok, "the human reject must succeed");
-            var ended = api.GetRunStatus(new GetRunStatusRequest(runId));
-            AssertOk(ended, "get_run_status");
-            Assert.AreEqual("cancelled", (string?)((JObject)ended.Data!)["state"],
-                "the rejected approval wait must end as cancelled");
         }
 
         // A setup entry is only restorable when it names a scene asset: an
@@ -903,61 +571,6 @@ namespace OpWeave.UnityAdapter.Tests
                         ["id"] = "savedScene",
                         ["from"] = new JObject { ["node"] = "save", ["port"] = "scene" },
                     },
-                },
-            };
-        }
-
-        // The approval-bearing counterpart: create the folder and a Material
-        // in it, then delete the Material — unity.asset.delete is Ask for
-        // the Agent under the §H4 default policy, so the Plan carries an
-        // approval the admission gate parks before any step runs.
-        private static JObject ApprovalWorkflow(string root)
-        {
-            return new JObject
-            {
-                ["schemaVersion"] = "1.0",
-                ["id"] = "example.agent-e2e-approval",
-                ["title"] = "Agent E2E: an approval the Agent cannot grant",
-                ["nodes"] = new JArray
-                {
-                    new JObject
-                    {
-                        ["id"] = "start", ["operation"] = "core.start", ["version"] = 1,
-                    },
-                    new JObject
-                    {
-                        ["id"] = "folder",
-                        ["operation"] = "unity.asset.create_folder",
-                        ["version"] = 1,
-                        ["parameters"] = new JObject { ["path"] = root },
-                    },
-                    new JObject
-                    {
-                        ["id"] = "mat",
-                        ["operation"] = "unity.asset.create_material",
-                        ["version"] = 1,
-                        ["parameters"] = new JObject
-                        {
-                            ["path"] = root + "/ToDelete.mat",
-                            ["shader"] = "Standard",
-                        },
-                    },
-                    new JObject
-                    {
-                        ["id"] = "gone",
-                        ["operation"] = "unity.asset.delete",
-                        ["version"] = 1,
-                    },
-                },
-                ["controlEdges"] = new JArray
-                {
-                    Edge("start", "folder"),
-                    Edge("folder", "mat"),
-                    Edge("mat", "gone"),
-                },
-                ["dataEdges"] = new JArray
-                {
-                    Edge("mat", "material", "gone", "asset"),
                 },
             };
         }

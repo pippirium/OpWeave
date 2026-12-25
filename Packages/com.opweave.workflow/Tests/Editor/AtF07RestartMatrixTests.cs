@@ -223,7 +223,7 @@ namespace OpWeave.UnityAdapter.Tests
             // The local Git fixture repository: created by the test, tags
             // created (and for case 5 moved) locally, no external remote —
             // the dep is the Git URL form per T-W2.12-05.
-            var (tagged, head) = AtF07Matrix.EnsureGitFixture();
+            var (tagged, _) = AtF07Matrix.EnsureGitFixture();
             File.WriteAllText(
                 Path.Combine(JobDir, "matrix.json"),
                 new JObject
@@ -233,7 +233,6 @@ namespace OpWeave.UnityAdapter.Tests
                     // requires for Completed after a restart either.
                     ["dep"] = AtF07Matrix.GitDep(tagged),
                     ["tagged"] = tagged,
-                    ["head"] = head,
                 }.ToString(Newtonsoft.Json.Formatting.None), s_utf8);
 
             // A previous bootstrap's children (the other matrix's, or a
@@ -472,7 +471,7 @@ namespace OpWeave.UnityAdapter.Tests
             }
             Directory.CreateDirectory(FaultJobDir);
 
-            var (tagged, head) = AtF07Matrix.EnsureGitFixture();
+            var (tagged, _) = AtF07Matrix.EnsureGitFixture();
             var entries = new JArray();
             foreach (var key in FaultKeys)
             {
@@ -492,7 +491,6 @@ namespace OpWeave.UnityAdapter.Tests
                 {
                     ["dep"] = AtF07Matrix.GitDep(tagged),
                     ["tagged"] = tagged,
-                    ["head"] = head,
                     ["entries"] = entries,
                 }.ToString(Newtonsoft.Json.Formatting.None), s_utf8);
 

@@ -3514,6 +3514,13 @@
       "reason": "plan sentinel — performs no mutation; nothing to interrupt or duplicate"
     },
     {
+      "id": "core.subworkflow",
+      "idempotency": "unsafe",
+      "executionMode": "immediate",
+      "mutation": false,
+      "reason": "compile-time composition — never a runtime step; the child's own steps carry their rows"
+    },
+    {
       "id": "unity.gameobject.find",
       "idempotency": "idempotent",
       "executionMode": "immediate",

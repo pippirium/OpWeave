@@ -754,7 +754,7 @@ namespace OpWeave.UnityAdapter.Tests
                 Does.Contain("DisplayName = \"" + ProbeDisplayName + "\""));
 
             var tests = OperationTemplates.RenderTests(
-                request, "OpWeave.Custom.Tests", ProbeTestClassName,
+                "OpWeave.Custom.Tests", ProbeTestClassName,
                 SampleGeneratedId);
             Assert.That(tests, Is.Not.Null);
             Assert.That(tests,

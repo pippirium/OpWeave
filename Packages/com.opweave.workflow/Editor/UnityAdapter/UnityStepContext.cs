@@ -357,6 +357,13 @@ namespace OpWeave.UnityAdapter
         /// </summary>
         internal IRunResourceRegistry? Resources { get; set; }
 
+        /// <summary>
+        /// The settings <c>allowedPaths</c> a Dry Run judges this step by
+        /// (SPEC §G7 item 1, §D8). Null outside a Dry Run, where the active
+        /// Run's own frozen list is the authority.
+        /// </summary>
+        internal IReadOnlyList<string>? DryRunAllowedPaths { get; set; }
+
         /// <inheritdoc cref="IRunResourceRegistry.Acquire"/>
         /// <exception cref="NotSupportedException">
         /// The context carries no Run resource registry (SPEC §E6 item 4).

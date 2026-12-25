@@ -52,7 +52,6 @@ namespace OpWeave.UnityAdapter.Tests
         private const string BackupDirName = "OpWeavePackageRemoveBackup";
 
         private const double WaitTimeoutSec = 240.0;
-        private const double QuietSettleSec = 5.0;
 
         private static string ProjectRoot =>
             Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
@@ -424,35 +423,6 @@ namespace OpWeave.UnityAdapter.Tests
             }
         }
 
-        // The quiet-settle window from PackageResolvedReloadTests: the
-        // install/removal's compile may finish inside the synchronous
-        // resolve while the runner holds the reload lock, so the flags go
-        // quiet before the deferred reload surfaces. Wait on quiet for a
-        // settle window, then the caller crosses at the sanctioned
-        // boundary — inline, where the saved program counter resumes.
-        private static IEnumerator WaitForIdleQuiet()
-        {
-            var settleDeadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            var quietAt = -1.0;
-            while (EditorApplication.timeSinceStartup < settleDeadline)
-            {
-                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                else if (quietAt >= 0.0 &&
-                         EditorApplication.timeSinceStartup >= quietAt)
-                {
-                    break;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup + QuietSettleSec;
-                }
-                yield return null;
-            }
-        }
-
         // ---------- setUp / tearDown ----------
 
         // The pending-reload proof every wait below arms on is only as
@@ -695,7 +665,6 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(PackageInstalled(ProbePackage), Is.True,
                 "the probe package never registered with UPM after the manifest install");
             AssetDatabase.Refresh();
-            yield return WaitForIdleQuiet();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the probe install"));
@@ -721,7 +690,6 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.That(PackageInstalled(ProbePackage), Is.False,
                 "the probe package never left the registered list after Client.Remove");
             AssetDatabase.Refresh();
-            yield return WaitForIdleQuiet();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the probe removal"));

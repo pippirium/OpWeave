@@ -243,21 +243,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "  assetBundleVariant: \n";
         }
 
-        // Deletes a fixture tree; git object and pack files are read-only
-        // on Windows, so attributes are cleared first.
-        private static void DeleteTree(string path)
-        {
-            if (!Directory.Exists(path))
-            {
-                return;
-            }
-            foreach (var file in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-            Directory.Delete(path, true);
-        }
-
         // Idempotent: creates the working + bare repos once per machine —
         // commit 1 carries the package and gets the tag, commit 2 a marker
         // change so HEAD differs from the tagged commit (the moved-tag

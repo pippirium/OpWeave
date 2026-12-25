@@ -392,35 +392,6 @@ namespace OpWeave.GraphToolkit
             return Adapt(DocumentSyncWorkflow.Save(LaneFor(graph), prompt));
         }
 
-        /// <summary>
-        /// One publishing write's full protocol (SPEC §H7 item 3): write
-        /// the intent record, publish the output, persist the graph's
-        /// link and baseline, then clear the record. The caller holds
-        /// <paramref name="resolvedPath"/>'s coordinator exclusion for the
-        /// whole span — the record is written and cleared inside it.
-        /// <paramref name="persist"/> moves the baseline and writes the
-        /// graph asset; when it reports failure the intent is kept so the
-        /// next run's recovery finishes the persist, and the publish
-        /// reports <see cref="DocumentIntentPublishStatus.PersistPending"/> —
-        /// the outcome is pending, never durable-and-done. The
-        /// presentation-neutral protocol lives in
-        /// <see cref="DocumentIntentPublisher"/>, driven by
-        /// <see cref="DocumentSyncWorkflow.PublishWithIntent"/>.
-        /// </summary>
-        internal static DocumentIntentPublishResult PublishWithIntent(
-            JsonSaveCoordinator coordinator,
-            OpWeaveGraph graph,
-            string resolvedPath,
-            string kind,
-            string baseHash,
-            DocumentPreparedOutput output,
-            Func<bool> persist)
-        {
-            return DocumentSyncWorkflow.PublishWithIntent(
-                coordinator, LaneFor(graph), resolvedPath, kind, baseHash,
-                output, persist);
-        }
-
         // The notification state T-W5.3-08's unsynced-edit warnings keep
         // — cleared alongside the rest of the session state in
         // ClearSyncTestState. Unimplemented here, it compiles away.

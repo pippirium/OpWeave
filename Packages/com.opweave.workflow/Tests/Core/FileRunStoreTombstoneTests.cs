@@ -63,9 +63,6 @@ namespace OpWeave.Core.Tests
         private string JournalPath(string runId) =>
             Path.Combine(RunDir(runId), "journal.ndjson");
 
-        private string PlanPath(string runId) =>
-            Path.Combine(RunDir(runId), "plan.json");
-
         private string IndexPath() => Path.Combine(_root, "index.json");
 
         private static string Hash64(char c) => new string(c, 64);

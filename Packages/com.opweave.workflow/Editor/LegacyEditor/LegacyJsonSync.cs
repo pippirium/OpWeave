@@ -152,13 +152,6 @@ namespace OpWeave.LegacyEditor
                 LaneFor(surface), prompt, rememberedPrompts);
 
         /// <summary>
-        /// The open evaluation without prompting — the state a focus
-        /// check classifies first.
-        /// </summary>
-        internal static DocumentSyncCheck CheckOnOpen(DocumentSyncSurface surface) =>
-            DocumentSyncWorkflow.CheckOnOpen(LaneFor(surface));
-
-        /// <summary>
         /// The explicit arbitrary-path import (SPEC §H7 item 3): the
         /// selected file's document is validated and rebuilt into the
         /// lane as a one-shot copy — link and sync baseline untouched.

@@ -127,8 +127,7 @@ namespace OpWeave.UnityAdapter
         /// references the generated class directly.
         /// </summary>
         internal static string? RenderTests(
-            OperationCreateRequest request, string testNamespace,
-            string testClassName, string operationId)
+            string testNamespace, string testClassName, string operationId)
         {
             var source = ReadSource(OperationTestsTemplateId);
             if (source is null)

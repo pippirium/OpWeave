@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
 
 namespace OpWeave.Core.Compiler
 {
@@ -26,12 +27,15 @@ namespace OpWeave.Core.Compiler
     /// <para>
     /// <see cref="WorkflowHash"/> and <see cref="RegistryHash"/> are stored for
     /// audit but are never planHash inputs (SPEC §D0.2). <see cref="SourceMap"/>
-    /// is the reserved SPEC §N.5.5 item 2 slot: v1 has no Blueprint expansion
-    /// and the list stays empty.
+    /// is not either; it names the child file behind each step a subworkflow
+    /// contributed (SPEC §D9 item 10).
     /// </para>
     /// </remarks>
     public sealed class CompiledPlan
     {
+        private JsonValue? _effectiveInputs;
+        private IReadOnlyDictionary<string, string>? _inputTypes;
+
         internal CompiledPlan(
             string planId,
             string planHash,
@@ -97,8 +101,8 @@ namespace OpWeave.Core.Compiler
         public IReadOnlyList<ApprovalRequirement> Approvals { get; }
 
         /// <summary>
-        /// The reserved hierarchical-display SourceMap slot (SPEC §N.5.5 item 2);
-        /// always empty in v1.
+        /// The child source of every step linked from a subworkflow, in step order
+        /// (SPEC §D9 item 10); empty for a workflow without one.
         /// </summary>
         public IReadOnlyList<PlanSourceMapEntry> SourceMap { get; }
 
@@ -108,5 +112,27 @@ namespace OpWeave.Core.Compiler
         /// the identical input (SPEC §D7 items 5–6).
         /// </summary>
         internal JsonValue PlanHashInput { get; }
+
+        /// <summary>
+        /// The workflow-input values the steps read: <see cref="Inputs"/> plus
+        /// the declared default of every input that was not supplied (SPEC
+        /// §A6). Derived from the retained <c>resolvedWorkflow</c>, so a
+        /// reloaded Plan answers the same values; it is neither stored in
+        /// plan.json nor a planHash input of its own.
+        /// </summary>
+        internal JsonValue EffectiveInputs =>
+            _effectiveInputs ??= JsonValue.From(ResolvedWorkflow.EffectiveInputs(
+                (PlanHashInput.ToToken() as JObject)?["resolvedWorkflow"],
+                Inputs.ToToken()));
+
+        /// <summary>
+        /// The declared Type ID of every workflow input by its id: the static
+        /// type of a port bound to that input (SPEC §0.6 SG-06). Derived like
+        /// <see cref="EffectiveInputs"/>, so a reloaded Plan answers the same
+        /// types.
+        /// </summary>
+        internal IReadOnlyDictionary<string, string> InputTypes =>
+            _inputTypes ??= ResolvedWorkflow.InputTypes(
+                (PlanHashInput.ToToken() as JObject)?["resolvedWorkflow"]);
     }
 }

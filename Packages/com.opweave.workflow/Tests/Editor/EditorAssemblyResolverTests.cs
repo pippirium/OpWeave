@@ -28,7 +28,6 @@ namespace OpWeave.UnityAdapter.Tests
         private const string PluginFixtureAssemblyName = "OpWeave.Plugin";
         private const string PlayerFixtureAssemblyName = "OpWeave.Player";
         private const string UnreferencedFixtureAssemblyName = "OpWeave.Unreferenced";
-        private const string ForeignFixtureAssemblyName = "OpWeave.Foreign";
 
         private static string ProjectRoot =>
             Path.GetFullPath(Path.Combine(Application.dataPath, ".."));

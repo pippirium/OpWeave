@@ -587,6 +587,25 @@ namespace OpWeave.GraphToolkit
             }
         }
 
+        /// <summary>
+        /// Whether <paramref name="graph"/> still is what its last import built.
+        /// </summary>
+        internal static bool IsCanonicalImport(OpWeaveGraph graph) =>
+            graph.canonicalImportFingerprint.Length != 0 &&
+            FingerprintDestructibleState(graph, out var reason) == graph.canonicalImportFingerprint &&
+            reason.Length == 0;
+
+        /// <summary>
+        /// Makes the current state the one a migration may replace. Without a
+        /// complete account it stores no proof, and a later migration preview
+        /// fails closed instead of guessing.
+        /// </summary>
+        internal static void RecordCanonicalImport(OpWeaveGraph graph)
+        {
+            var fingerprint = FingerprintDestructibleState(graph, out var reason);
+            graph.canonicalImportFingerprint = reason.Length == 0 ? fingerprint : "";
+        }
+
         // A deterministic account of the destructible editor buffer plus the
         // sync metadata relevant to one consent session. The destructible half
         // is compared with the canonical post-import zero point; the session
@@ -777,8 +796,12 @@ namespace OpWeave.GraphToolkit
                 ["kind"] = kind,
                 ["position"] = Position(node.Position),
                 ["title"] = NullableText(node.Title),
-                ["subtitle"] = NullableText(node.Subtitle),
-                ["tooltip"] = NullableText(node.Tooltip),
+                // The policy note is derived from extrasJson. The toolkit's own
+                // texts without it are no subtitle and the title as tooltip.
+                ["subtitle"] = NullableText(
+                    node.Subtitle == OperationNode.PolicyNoteTitle ? null : node.Subtitle),
+                ["tooltip"] = NullableText(
+                    node.Tooltip == OperationNode.PolicyNote ? node.Title : node.Tooltip),
                 ["defaultColor"] = ColorValue(node.DefaultColor),
                 ["options"] = NodeOptions(node, unsupported),
                 ["implementation"] = NodeImplementationState(node, unsupported),
@@ -1590,11 +1613,30 @@ namespace OpWeave.GraphToolkit
                     unsupported.Add("port '" + port.Name + "' of type " +
                         (port.DataType?.FullName ?? "<unknown>"));
                 }
+                var label = port.DisplayName;
+                var tooltip = port.Tooltip;
+                if (INodeExtensions.GetNode(port) is OperationNode)
+                {
+                    // Both are derived from the Registry and the saved child, so
+                    // they are no content. Record what the toolkit shows for a
+                    // port nobody labels, as every stored fingerprint has it.
+                    label = OperationPort.NameOf(port);
+                    if (TryReadProperty(port, "DefaultTooltip", out var text) &&
+                        text is string defaultTooltip &&
+                        defaultTooltip.StartsWith(port.DisplayName, StringComparison.Ordinal))
+                    {
+                        tooltip = label + defaultTooltip.Substring(port.DisplayName.Length);
+                    }
+                    else
+                    {
+                        unsupported.Add("port '" + port.Name + "' default tooltip cannot be inspected");
+                    }
+                }
                 array.Add(CanonicalJson.Serialize(new JObject
                 {
                     ["name"] = NullableText(port.Name),
-                    ["displayName"] = NullableText(port.DisplayName),
-                    ["tooltip"] = NullableText(port.Tooltip),
+                    ["displayName"] = NullableText(label),
+                    ["tooltip"] = NullableText(tooltip),
                     ["direction"] = port.Direction.ToString(),
                     ["dataType"] = port.DataType?.AssemblyQualifiedName ?? "",
                     ["value"] = value,

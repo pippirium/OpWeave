@@ -134,8 +134,6 @@ namespace OpWeave.Core.Tests
 
         // ── Fixtures ─────────────────────────────────────────────────────
 
-        private static JsonValue Json(string text) => JsonValue.Parse(text).Value!;
-
         private static OperationCandidate Candidate(IOperation operation) =>
             new OperationCandidate(
                 operation.Descriptor,
@@ -165,7 +163,9 @@ namespace OpWeave.Core.Tests
             string id,
             IReadOnlyList<NodeData> nodes,
             IReadOnlyList<ControlEdge> controlEdges,
-            IReadOnlyList<DataEdge>? dataEdges = null)
+            IReadOnlyList<DataEdge>? dataEdges = null,
+            IReadOnlyList<WorkflowInput>? inputs = null,
+            IReadOnlyList<InputBinding>? inputBindings = null)
         {
             var created = WorkflowDocument.Create(new WorkflowDocumentData
             {
@@ -174,6 +174,10 @@ namespace OpWeave.Core.Tests
                 Nodes = new List<NodeData>(nodes),
                 ControlEdges = new List<ControlEdge>(controlEdges),
                 DataEdges = dataEdges is null ? null : new List<DataEdge>(dataEdges),
+                Inputs = inputs is null ? null : new List<WorkflowInput>(inputs),
+                InputBindings = inputBindings is null
+                    ? null
+                    : new List<InputBinding>(inputBindings),
             });
             Assert.IsTrue(created.Ok, "fixture workflow document must be valid");
             return created.Value!;
@@ -189,7 +193,7 @@ namespace OpWeave.Core.Tests
             Func<bool>? isMainThread = null) =>
             new WorkflowCompiler(
                     snapshot,
-                    (nodeId, parameters) => new OperationContractFixtures.Static(nodeId, parameters),
+                    (nodeId, parameters, _) => new OperationContractFixtures.Static(nodeId, parameters),
                     new MapTypeProbe(),
                     new PlanProvenanceFixtures.Stub(),
                     dryRunContextFactory: null,
@@ -278,6 +282,56 @@ namespace OpWeave.Core.Tests
             Assert.That(change.Target, Is.EqualTo("Assets/d8/out.txt"));
             Assert.That(change.Effect, Is.EqualTo("asset.create"));
             Assert.That(report.Guarantee, Is.EqualTo("none"));
+        }
+
+        // SPEC §A6: Preflight sees the value the step would execute with — the
+        // declared default (codec-normalized) of an omitted input, the supplied
+        // value otherwise. An explicit JSON null is supplied, and an omitted
+        // input without a default stays Missing (§A0.1).
+        [TestCase(null, "15e-1", "{\"kind\":\"declared\"}")]
+        [TestCase("{}", "15e-1", "{\"kind\":\"declared\"}")]
+        [TestCase("{\"amount\":2,\"payload\":null}", "2e0", "null")]
+        public void DryRunReadsTheDefaultOfAnOmittedWorkflowInput(
+            string? inputs, string amount, string payload)
+        {
+            var calls = new List<string>();
+            var start = new RecordingOperation(StartDescriptor(), calls);
+            var sink = new RecordingOperation(
+                Op.Define("test.d8.sink", 1)
+                    .Summary("Consume workflow inputs.")
+                    .Input("amount", "core.Float", required: true)
+                    .Input("payload", "core.Json", required: false)
+                    .Input("note", "core.String", required: false)
+                    .Effects(EffectNames.Read)
+                    .Idempotency(Idempotency.Idempotent)
+                    .Build(),
+                calls);
+            var doc = Doc(
+                "example.dryrun-defaults",
+                new[] { Node("start", "core.start"), Node("b", "test.d8.sink") },
+                new[] { new ControlEdge("start", "b") },
+                inputs: new[]
+                {
+                    new WorkflowInput(
+                        "amount", "core.Float", true, JsonValue.Parse("1.5").Value),
+                    new WorkflowInput(
+                        "payload", "core.Json", false,
+                        JsonValue.Parse("{\"kind\":\"declared\"}").Value),
+                    new WorkflowInput("note", "core.String", false),
+                },
+                inputBindings: new[]
+                {
+                    new InputBinding("amount", new PortRef("b", "amount")),
+                    new InputBinding("payload", new PortRef("b", "payload")),
+                    new InputBinding("note", new PortRef("b", "note")),
+                });
+
+            var report = DryRun(
+                Snapshot(Candidate(start), Candidate(sink)), doc,
+                inputs is null ? null : JsonValue.Parse(inputs).Value);
+
+            Assert.IsTrue(report.Ok, "dry run failed: " + Describe(report.Errors));
+            Assert.That(sink.ValuesSeen, Is.EqualTo(new[] { amount, payload, null }));
         }
 
         // A Static validation carries neither planned changes nor a

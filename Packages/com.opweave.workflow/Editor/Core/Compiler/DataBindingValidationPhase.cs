@@ -46,7 +46,10 @@ namespace OpWeave.Core.Compiler
     /// unknown or malformed Type ID — a document-side check the registry-facing
     /// OW-OP-014 cannot reach); its bindings' assignability is then skipped.
     /// When the request carries execution inputs, a required input left
-    /// unsupplied and undefaulted is OW-VAL-008; a member naming no declared
+    /// unsupplied and undefaulted is OW-VAL-008; an optional one bound to a
+    /// required port leaves that port Missing, which is OW-VAL-005 at the
+    /// binding (SPEC §A0) — the binding is the port's explicit supplier, so
+    /// the Descriptor default does not apply (§A1); a member naming no declared
     /// input is ignored and reported once each as OW-VAL-014 at
     /// <c>$.inputs.&lt;id&gt;</c> (SPEC §A6). A null
     /// <see cref="ValidationContext.Inputs"/> means no execution inputs were
@@ -136,6 +139,8 @@ namespace OpWeave.Core.Compiler
                 }
             }
 
+            var emptyInputs = OptionalInputsWithoutValue(context, inputs);
+
             var suppliers = new Dictionary<string, IReadOnlyDictionary<string, PortSupplier>>(
                 StringComparer.Ordinal);
             var outputTypes = new Dictionary<string, IReadOnlyDictionary<string, TypeRef>>(
@@ -153,7 +158,7 @@ namespace OpWeave.Core.Compiler
 
             foreach (var node in context.ActiveNodes)
             {
-                var descriptor = FindDescriptor(node.Operation, node.Version);
+                var descriptor = FindDescriptor(context, node);
                 if (descriptor is null)
                 {
                     // Unresolvable (id, version) is the D3 phase's OW-OP-001/002.
@@ -165,7 +170,7 @@ namespace OpWeave.Core.Compiler
                         node.Id,
                         CheckSuppliers(
                             context, node, descriptor, dataEdges, inputBindings,
-                            edgesByTarget, bindingsByTarget));
+                            edgesByTarget, bindingsByTarget, emptyInputs));
                 }
                 if (!outputTypes.ContainsKey(node.Id))
                 {
@@ -203,7 +208,8 @@ namespace OpWeave.Core.Compiler
             IReadOnlyList<DataEdge> dataEdges,
             IReadOnlyList<InputBinding> inputBindings,
             Dictionary<PortRef, List<int>> edgesByTarget,
-            Dictionary<PortRef, List<int>> bindingsByTarget)
+            Dictionary<PortRef, List<int>> bindingsByTarget,
+            ISet<string> emptyInputs)
         {
             var nodeIndex = context.NodeOrder(node.Id);
             var resolved = new Dictionary<string, PortSupplier>(StringComparer.Ordinal);
@@ -284,18 +290,33 @@ namespace OpWeave.Core.Compiler
                     }
                     else if (bindingIndexes is not null)
                     {
-                        resolved[port.Name] = new PortSupplier.Input(
-                            inputBindings[bindingIndexes[0]].FromInput);
+                        var inputId = inputBindings[bindingIndexes[0]].FromInput;
+                        resolved[port.Name] = new PortSupplier.Input(inputId);
+
+                        // A ConstantOnly port already rejected the binding.
+                        if (port.Required && port.Constraints?.ConstantOnly != true &&
+                            emptyInputs.Contains(inputId))
+                        {
+                            context.Report(ErrorCodes.Create(
+                                ErrorCodes.OW_VAL_005,
+                                $"Required input port '{port.Name}' has no value: workflow input '{inputId}' was not supplied and its declaration has no default.",
+                                nodeId: node.Id,
+                                port: port.Name,
+                                jsonPath: $"$.inputBindings[{bindingIndexes[0]}]",
+                                hint: $"Pass a value for '{inputId}' in the execution inputs or give the declaration a default."));
+                        }
                     }
                     else
                     {
-                        resolved[port.Name] = new PortSupplier.Parameter(
-                            ResolvedValue(context, node, port.Name));
+                        var value = ResolvedValue(context, node, port.Name);
+                        resolved[port.Name] = context.ChildDefaultPorts.Contains(target)
+                            ? new PortSupplier.Default(value)
+                            : new PortSupplier.Parameter(value);
                     }
                     continue;
                 }
 
-                if (port.Default is JsonValue @default)
+                if (port.Default is JsonValue @default && !context.ValuelessPorts.Contains(target))
                 {
                     resolved[port.Name] = new PortSupplier.Default(@default);
                 }
@@ -315,6 +336,29 @@ namespace OpWeave.Core.Compiler
                 }
             }
             return resolved;
+        }
+
+        // The optional inputs the given execution inputs leave without a value:
+        // no member — an explicit JSON null is one — and no declared default.
+        // Empty while the inputs are not known (null); a required input is
+        // CheckWorkflowInputs' OW-VAL-008.
+        private static ISet<string> OptionalInputsWithoutValue(
+            ValidationContext context, IReadOnlyList<WorkflowInput> inputs)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (context.Inputs is null)
+            {
+                return ids;
+            }
+            var payload = context.Inputs.ToToken() as JObject;
+            foreach (var input in inputs)
+            {
+                if (!input.Required && input.Default is null && payload?[input.Id] is null)
+                {
+                    ids.Add(input.Id);
+                }
+            }
+            return ids;
         }
 
         private static Diagnostic ConstantOnlyViolation(
@@ -411,8 +455,8 @@ namespace OpWeave.Core.Compiler
                 {
                     continue;
                 }
-                var fromDescriptor = FindDescriptorFor(edge.From.Node, nodesById);
-                var toDescriptor = FindDescriptorFor(edge.To.Node, nodesById);
+                var fromDescriptor = FindDescriptorFor(context, edge.From.Node, nodesById);
+                var toDescriptor = FindDescriptorFor(context, edge.To.Node, nodesById);
                 if (fromDescriptor is null || toDescriptor is null)
                 {
                     continue;
@@ -420,13 +464,13 @@ namespace OpWeave.Core.Compiler
 
                 var outPort = FindPort(fromDescriptor.Outputs, edge.From.Port);
                 var inPort = FindPort(toDescriptor.Inputs, edge.To.Port);
-                if (outPort is null)
+                if (outPort is null && context.ArePortsKnown(nodesById[edge.From.Node]))
                 {
                     context.Report(UnknownPort(
                         nodesById[edge.From.Node], edge.From.Port, "output",
                         path + ".from.port"));
                 }
-                if (inPort is null)
+                if (inPort is null && context.ArePortsKnown(nodesById[edge.To.Node]))
                 {
                     context.Report(UnknownPort(
                         nodesById[edge.To.Node], edge.To.Port, "input",
@@ -472,7 +516,7 @@ namespace OpWeave.Core.Compiler
                 {
                     continue;
                 }
-                var descriptor = FindDescriptorFor(binding.To.Node, nodesById);
+                var descriptor = FindDescriptorFor(context, binding.To.Node, nodesById);
                 if (descriptor is null)
                 {
                     continue;
@@ -480,9 +524,12 @@ namespace OpWeave.Core.Compiler
                 var inPort = FindPort(descriptor.Inputs, binding.To.Port);
                 if (inPort is null)
                 {
-                    context.Report(UnknownPort(
-                        nodesById[binding.To.Node], binding.To.Port, "input",
-                        path + ".to.port"));
+                    if (context.ArePortsKnown(nodesById[binding.To.Node]))
+                    {
+                        context.Report(UnknownPort(
+                            nodesById[binding.To.Node], binding.To.Port, "input",
+                            path + ".to.port"));
+                    }
                     continue;
                 }
                 if (!inputIndex.TryGetValue(binding.FromInput, out var index))
@@ -583,21 +630,23 @@ namespace OpWeave.Core.Compiler
             }
         }
 
-        private OperationDescriptor? FindDescriptor(string operation, int version)
+        private OperationDescriptor? FindDescriptor(ValidationContext context, NodeModel node)
         {
-            var key = (operation, version);
+            var key = (node.Operation, node.Version);
             if (!_descriptors.TryGetValue(key, out var descriptor))
             {
-                descriptor = _operations.Find(operation, version);
+                descriptor = _operations.Find(node.Operation, node.Version);
                 _descriptors.Add(key, descriptor);
             }
-            return descriptor;
+            return context.DescriptorFor(node, descriptor);
         }
 
         private OperationDescriptor? FindDescriptorFor(
-            string nodeId, IReadOnlyDictionary<string, NodeModel> nodesById) =>
+            ValidationContext context,
+            string nodeId,
+            IReadOnlyDictionary<string, NodeModel> nodesById) =>
             nodesById.TryGetValue(nodeId, out var node)
-                ? FindDescriptor(node.Operation, node.Version)
+                ? FindDescriptor(context, node)
                 : null;
 
         private static PortDescriptor? FindPort(
@@ -613,7 +662,7 @@ namespace OpWeave.Core.Compiler
             return null;
         }
 
-        private static Diagnostic UnknownPort(
+        internal static Diagnostic UnknownPort(
             NodeModel node, string port, string direction, string jsonPath) =>
             ErrorCodes.Create(
                 ErrorCodes.OW_OP_005,

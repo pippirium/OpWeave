@@ -22,7 +22,6 @@ using OpWeave.Core.Compiler;
 using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Persistence;
-using OpWeave.Core.Runtime;
 using OpWeave.UnityAdapter;
 using OpWeave.Viewer;
 using UnityEditor;
@@ -103,16 +102,7 @@ namespace OpWeave.UnityAdapter.Tests
 
         private RunnerHostFixture NewFixture()
         {
-            // The Issue #323 class of timing defect: the real
-            // StopwatchMonotonicTimer can spend the Tick's 50 ms budget
-            // inside an Editor-side step (asset import, undo scope) and
-            // leave a Plan step unstarted in the same Tick. The zero
-            // timer keeps every Tick's budget deterministic — no wall
-            // clock enters the step-scheduling assertions below.
-            var fixture = new RunnerHostFixture(_root)
-            {
-                MonotonicTimerFactory = () => new FakeMonotonicTimer(),
-            };
+            var fixture = new RunnerHostFixture(_root);
             _fixtures.Add(fixture);
             return fixture;
         }
@@ -820,16 +810,6 @@ namespace OpWeave.UnityAdapter.Tests
         }
 
         // ── Fixture operations ────────────────────────────────────────────
-
-        // The deterministic Tick-budget timer — Elapsed never advances, so
-        // the RunLoop's BudgetExceeded never fires inside a Tick and no
-        // wall-clock cost can leave a Plan step unstarted (the Issue #323
-        // class of timing defect, as the Core RunLoopTests /
-        // ResumeRegistrySessionTests fakes remove it).
-        private sealed class FakeMonotonicTimer : IMonotonicTimer
-        {
-            public TimeSpan Elapsed => TimeSpan.Zero;
-        }
 
         // An Immediate that writes one §F6 log line — drives the Runs-tab
         // log rows.

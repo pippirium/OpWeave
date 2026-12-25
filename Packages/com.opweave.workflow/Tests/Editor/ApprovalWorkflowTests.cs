@@ -530,6 +530,36 @@ namespace OpWeave.UnityAdapter.Tests
             Assert.IsNull(node.ResolvedInputs["extra"].Value);
         }
 
+        // SPEC §A6 / §H4 item 3: the approver reads the declared default of an
+        // omitted input — it is the value the port executes with.
+        [Test]
+        public void DetailCarriesTheDefaultOfAnOmittedInput()
+        {
+            var fixture = NewFixture();
+            RegisterCompiledOps(fixture);
+            var doc = CompiledAskDoc(
+                WorkflowId,
+                inputs: new List<WorkflowInput>
+                {
+                    new WorkflowInput(
+                        "target", "core.String", Required: true,
+                        Default: Json("\"Assets/Default.cs\"")),
+                },
+                bindings: new List<InputBinding>
+                {
+                    new InputBinding("target", new PortRef("ask", "path")),
+                });
+
+            var accepted = Accept(fixture, CompilePlan(fixture, doc, Json("{}")), doc);
+            Assert.IsTrue(accepted.Ok, "accept failed: " + Describe(accepted.Diagnostics));
+
+            var node = fixture.Host.Approvals.DetailOf(accepted.Value!.RunId)!.Nodes[0];
+            Assert.AreEqual("input:target", node.BoundInputs["path"]);
+            Assert.IsTrue(node.ResolvedInputs["path"].IsPresent);
+            Assert.AreEqual(
+                "Assets/Default.cs", (string?)node.ResolvedInputs["path"].Value!.ToToken());
+        }
+
         // Registers the op in the fixture snapshot with an explicit origin
         // and provenance — the custom/external source variants the fixed
         // project-assembly form of fixture.Register cannot express.

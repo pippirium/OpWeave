@@ -956,9 +956,6 @@ namespace OpWeave.UnityAdapter
         private static Diagnostic Internal(string message) =>
             ErrorCodes.Create(ErrorCodes.OW_OP_018, message);
 
-        private static Diagnostic Internal(string message, string? hint) =>
-            ErrorCodes.Create(ErrorCodes.OW_OP_018, message, hint: hint);
-
         // A rejection with no assigned published code — a package
         // contributing candidates without a readable manifest declares
         // nothing, so OW-OP-018 does not apply (SPEC §J.1): the safe

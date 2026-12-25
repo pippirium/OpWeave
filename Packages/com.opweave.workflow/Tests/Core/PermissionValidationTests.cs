@@ -60,38 +60,18 @@ namespace OpWeave.Core.Tests
 
             internal FixturePolicy(
                 PolicyActor actor,
-                IReadOnlyDictionary<string, PermissionLevel> levels,
-                bool destructiveRequiresAsk = true)
+                IReadOnlyDictionary<string, PermissionLevel> levels)
             {
                 Actor = actor;
                 _levels = levels;
-                DestructiveRequiresAsk = destructiveRequiresAsk;
             }
 
             public PolicyActor Actor { get; }
-            public bool DestructiveRequiresAsk { get; }
+            public bool DestructiveRequiresAsk => true;
 
             public PermissionLevel LevelFor(string effect) =>
                 _levels.TryGetValue(effect, out var level) ? level : PermissionLevel.Deny;
         }
-
-        // The §C4 default table for the Agent as a fixture map.
-        private static FixturePolicy AgentDefaults(bool destructiveRequiresAsk = true) =>
-            new FixturePolicy(PolicyActor.Agent, new Dictionary<string, PermissionLevel>
-            {
-                [EffectNames.Read] = PermissionLevel.Allow,
-                [EffectNames.SceneLoad] = PermissionLevel.Allow,
-                [EffectNames.SceneModify] = PermissionLevel.Allow,
-                [EffectNames.SceneSave] = PermissionLevel.Allow,
-                [EffectNames.AssetCreate] = PermissionLevel.Allow,
-                [EffectNames.AssetModify] = PermissionLevel.Allow,
-                [EffectNames.AssetMove] = PermissionLevel.Ask,
-                [EffectNames.AssetDelete] = PermissionLevel.Ask,
-                [EffectNames.CodeTemplate] = PermissionLevel.Allow,
-                [EffectNames.CodeWrite] = PermissionLevel.Ask,
-                [EffectNames.Compile] = PermissionLevel.Allow,
-                [EffectNames.PackageModify] = PermissionLevel.Ask,
-            }, destructiveRequiresAsk);
 
         private sealed class MapTypeProbe : IStaticTypeProbe
         {
@@ -424,6 +404,11 @@ namespace OpWeave.Core.Tests
             string nodeId, IReadOnlyDictionary<string, InputValue> parameters) =>
             new OperationContractFixtures.Static(nodeId, parameters);
 
+        private static StaticContext DescribedStaticFactory(
+            string nodeId, IReadOnlyDictionary<string, InputValue> parameters,
+            OperationDescriptor descriptor) =>
+            StaticFactory(nodeId, parameters);
+
         // The production constructor's pipeline — real D2–D6 — plus a spy
         // that exposes the context for the approvals assertions.
         private static WorkflowCompiler Pipeline(
@@ -436,12 +421,12 @@ namespace OpWeave.Core.Tests
                 new IValidationPhase[]
                 {
                     new StructuralValidationPhase(),
-                    new OperationValidationPhase(snapshot, StaticFactory),
+                    new OperationValidationPhase(snapshot, DescribedStaticFactory),
                     new DataBindingValidationPhase(snapshot, snapshot.Types),
                     new GraphValidationPhase(),
                     new PermissionValidationPhase(
                         snapshot,
-                        StaticFactory,
+                        DescribedStaticFactory,
                         policyFor ?? PermissionValidationPhase.DefaultPolicyFor,
                         typeProbe ?? new MapTypeProbe(),
                         allowedPaths ?? PermissionValidationPhase.DefaultAllowedPaths),
@@ -1086,7 +1071,7 @@ namespace OpWeave.Core.Tests
             error = Assert.Throws<ArgumentNullException>(
                 () => new PermissionValidationPhase(
                     snapshot,
-                    StaticFactory,
+                    DescribedStaticFactory,
                     PermissionValidationPhase.DefaultPolicyFor,
                     null!,
                     PermissionValidationPhase.DefaultAllowedPaths));

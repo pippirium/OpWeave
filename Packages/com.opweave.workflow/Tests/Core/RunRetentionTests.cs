@@ -15,7 +15,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using OpWeave.Core;
@@ -29,8 +28,6 @@ namespace OpWeave.Core.Tests
     {
         private const string Session = "session-retention-test";
         private const string Ts = "2026-11-06T00:00:00.000Z";
-
-        private static readonly UTF8Encoding s_utf8 = new UTF8Encoding(false, true);
 
         private string _root = null!;
 

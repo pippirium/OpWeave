@@ -71,7 +71,6 @@ namespace OpWeave.UnityAdapter.Tests
                 RunnerHostFixture.ProjectRoot, "Library", "OpWeaveHarnessTests",
                 "t" + Guid.NewGuid().ToString("N"));
             ProbeOperation.ExecuteCalls = 0;
-            ProbeOperation.PreflightCalls = 0;
             // Every test starts from one clean untitled scene — the state the
             // batch-mode test runner itself opens in — so a scene another
             // test left dirty or closed cannot cascade into this one: the
@@ -753,7 +752,7 @@ namespace OpWeave.UnityAdapter.Tests
         /// <summary>
         /// The fixture Operation the comparison drives: echoes its
         /// <c>text</c> input on <c>echo</c>, records one §F7 change and one
-        /// §F6 log entry, and counts Preflight/Execute calls through statics
+        /// §F6 log entry, and counts Execute calls through a static
         /// (a fresh instance is constructed per run, so instance counters
         /// could never observe the harness's instance).
         /// </summary>
@@ -761,7 +760,6 @@ namespace OpWeave.UnityAdapter.Tests
         public sealed class ProbeOperation : IOperation
         {
             internal static int ExecuteCalls;
-            internal static int PreflightCalls;
 
             public OperationDescriptor Descriptor { get; } = Op.Define(ProbeId, 1)
                 .Summary("Echoes its text input and records a change.")
@@ -783,7 +781,6 @@ namespace OpWeave.UnityAdapter.Tests
 
             public PreflightResult Preflight(StepContext ctx)
             {
-                PreflightCalls++;
                 return new PreflightResult(
                     Array.Empty<Diagnostic>(),
                     Array.Empty<PlannedChange>(),

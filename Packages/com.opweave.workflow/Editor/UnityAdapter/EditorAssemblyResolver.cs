@@ -171,7 +171,7 @@ namespace OpWeave.UnityAdapter
 
             return resolved is not null
                 ? ResolveCompiled(assembly, resolved)
-                : ResolvePrecompiled(assembly, name, location, editorAssemblies);
+                : ResolvePrecompiled(name, location, editorAssemblies);
         }
 
         /// <summary>
@@ -339,6 +339,13 @@ namespace OpWeave.UnityAdapter
             string full;
             try
             {
+                // Off Windows a drive path baked on a Windows machine counts as
+                // relative and would resolve inside the project.
+                if (!Path.IsPathRooted(callerFilePath) &&
+                    callerFilePath!.Length > 1 && callerFilePath[1] == ':')
+                {
+                    return null;
+                }
                 full = NormalizePath(Path.GetFullPath(callerFilePath));
             }
             catch (Exception)
@@ -437,7 +444,7 @@ namespace OpWeave.UnityAdapter
         // Precompiled DLLs have no compilation entry; identity is the loaded
         // location resolved against Unity's precompiled-assembly records.
         private static Result<EditorAssemblyProvenance> ResolvePrecompiled(
-            ReflectionAssembly assembly, string name, string location,
+            string name, string location,
             CompilationAssembly[] editorAssemblies)
         {
             // The DLL's own path must match a Unity-known precompiled path or be

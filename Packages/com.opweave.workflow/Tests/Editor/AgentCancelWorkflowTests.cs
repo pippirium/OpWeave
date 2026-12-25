@@ -559,7 +559,7 @@ namespace OpWeave.UnityAdapter.Tests
         /// and Suspended shapes; counts its SPEC §E6
         /// <see cref="IOperation.Cancel"/> invocations.
         /// </summary>
-        private sealed class CancelCountingWaitable : IOperation
+        internal sealed class CancelCountingWaitable : IOperation
         {
             internal CancelCountingWaitable(string id)
             {

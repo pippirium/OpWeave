@@ -675,6 +675,152 @@ namespace OpWeave.LegacyEditor.Tests
                 "the legacy Run surface passes no execution inputs even when the workflow declares inputs");
         }
 
+        // SPEC §A6 / §H9 仕様 10: the lane passes no execution inputs, so at
+        // Dry Run and Run a required input without a default is known to be
+        // missing. Editing-time validation still treats inputs as not known.
+        [Test]
+        public void RequiredInputWithoutDefault_StopsDryRunAndRun_ButNotValidate()
+        {
+            var operation = _fixture.Operations
+                .Select(o => o.Implementation)
+                .OfType<ImmediateOperation>()
+                .Single(o => o.Descriptor.Id == "test.legacy.mark");
+            var window = OpenWorkflow("run-missing-input.opweave.json",
+                WorkflowDoc("work", "test.legacy.mark", withInputBinding: true,
+                    inputRequired: true, inputHasDefault: false));
+
+            var validated = window.ValidateCommand();
+            var dryRun = window.DryRunCommand();
+            var run = window.RunCommand();
+
+            Assert.IsTrue(validated.Ok, Describe(validated));
+            foreach (var refused in new[] { dryRun, run })
+            {
+                Assert.IsFalse(refused.Ok, Describe(refused));
+                Assert.That(refused.Diagnostics
+                        .Where(d => d.Severity == Severity.Error).Select(d => d.Code),
+                    Is.EqualTo(new[] { "OW-VAL-008" }));
+            }
+            Assert.IsNull(run.RunId);
+            Assert.IsEmpty(_fixture.Host.Store.List(new RunQuery()).Value!);
+            Assert.AreEqual(0, operation.ExecuteCalls);
+        }
+
+        // SPEC §A0 / §A1: the same holds for an optional input without a default
+        // that feeds a required port; on an optional port it stays Missing.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void OptionalInputWithoutDefault_StopsDryRunAndRunOnARequiredPortOnly(
+            bool portRequired)
+        {
+            var operation = new ImmediateOperation("test.legacy.seeded", portRequired);
+            _fixture.Register(operation, '1');
+            var window = OpenWorkflow("run-empty-input.opweave.json",
+                WorkflowDoc("work", "test.legacy.seeded", withInputBinding: true,
+                    inputHasDefault: false));
+
+            var validated = window.ValidateCommand();
+            var dryRun = window.DryRunCommand();
+            var run = window.RunCommand();
+
+            Assert.IsTrue(validated.Ok, Describe(validated));
+            if (!portRequired)
+            {
+                Assert.IsTrue(dryRun.Ok, Describe(dryRun));
+                Assert.IsTrue(run.Ok, Describe(run));
+                RunUntilTerminal(run.RunId!);
+                Assert.AreEqual(
+                    RunState.Succeeded, _fixture.Host.Coordinator.StateOf(run.RunId!));
+                Assert.IsNull(operation.SeenSeed);
+                return;
+            }
+            foreach (var refused in new[] { dryRun, run })
+            {
+                Assert.IsFalse(refused.Ok, Describe(refused));
+                var error = refused.Diagnostics.Single(d => d.Severity == Severity.Error);
+                Assert.AreEqual("OW-VAL-005", error.Code);
+                Assert.AreEqual("work", error.NodeId);
+                Assert.AreEqual("seed", error.Port);
+            }
+            Assert.IsNull(run.RunId);
+            Assert.IsEmpty(_fixture.Host.Store.List(new RunQuery()).Value!);
+            Assert.AreEqual(0, operation.ExecuteCalls);
+        }
+
+        // SPEC §D9: the editor runs the saved child, and a save keeps everything
+        // the document connects to its ports, with or without the child file.
+        [Test]
+        public void SubworkflowNode_RunsTheSavedChild_AndSavingKeepsItsConnections()
+        {
+            using var child = new SavedChildScenario(_fixture);
+            const string file = "run-subworkflow.opweave.json";
+            var document = child.Parent();
+            var window = OpenWorkflow(file, WorkflowSerializer.Read(document.ToString()).Value!);
+
+            foreach (var passed in new[] { window.ValidateCommand(), window.DryRunCommand() })
+            {
+                Assert.IsTrue(passed.Ok, Describe(passed));
+            }
+            Assert.IsEmpty(child.Ran);
+            var run = window.RunCommand();
+            Assert.IsTrue(run.Ok, Describe(run));
+            RunUntilTerminal(run.RunId!);
+            Assert.That(child.Ran, Is.EqualTo(SavedChildScenario.ExpectedRun));
+
+            document["nodes"]![1]!["parameters"]!["text"] = "edited";
+            Assert.IsTrue(window.SetParameterEdit("before", "text", "edited").Applied);
+            window.SaveDocument();
+            AssertSaved(file, document);
+
+            child.DeleteChild();
+            window = OpenWindow(StoredPath(file));
+            var refusedRun = window.RunCommand();
+            foreach (var refused in new[]
+            {
+                window.ValidateCommand(), window.DryRunCommand(), refusedRun,
+            })
+            {
+                Assert.IsFalse(refused.Ok, Describe(refused));
+                var error = refused.Diagnostics.Single(d => d.Severity == Severity.Error);
+                Assert.AreEqual("OW-VAL-016 sub", error.Code + " " + error.NodeId);
+            }
+            Assert.IsNull(refusedRun.RunId);
+            Assert.AreEqual(1, _fixture.Host.Store.List(new RunQuery()).Value!.Count);
+            document["nodes"]![1]!["parameters"]!["text"] = "edited again";
+            Assert.IsTrue(window.SetParameterEdit("before", "text", "edited again").Applied);
+            window.SaveDocument();
+            AssertSaved(file, document);
+        }
+
+        private void AssertSaved(string file, JObject expected) =>
+            Assert.AreEqual(
+                WorkflowSerializer.Read(expected.ToString()).Value!.Canonical.CanonicalText,
+                WorkflowSerializer.Read(File.ReadAllText(LegacyEditorCommands.FullPathOf(
+                    StoredPath(file)))).Value!.Canonical.CanonicalText);
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Run_OmittedInputWithDefault_ExecutesWithTheDefault(bool required)
+        {
+            var operation = _fixture.Operations
+                .Select(o => o.Implementation)
+                .OfType<ImmediateOperation>()
+                .Single(o => o.Descriptor.Id == "test.legacy.mark");
+            var window = OpenWorkflow("run-default-input.opweave.json",
+                WorkflowDoc("work", "test.legacy.mark", withInputBinding: true,
+                    inputRequired: required));
+
+            var dryRun = window.DryRunCommand();
+            Assert.IsTrue(dryRun.Ok, Describe(dryRun));
+            var run = window.RunCommand();
+            Assert.IsTrue(run.Ok, Describe(run));
+            RunUntilTerminal(run.RunId!);
+
+            Assert.AreEqual(
+                RunState.Succeeded, _fixture.Host.Coordinator.StateOf(run.RunId!));
+            Assert.AreEqual("fallback", operation.SeenSeed);
+        }
+
         [Test]
         public void Run_AcceptanceFailure_DoesNotAttachDisplay()
         {
@@ -687,6 +833,10 @@ namespace OpWeave.LegacyEditor.Tests
             Assert.IsFalse(result.Ok);
             Assert.IsTrue(result.Diagnostics.Any(d => d.Code == "OW-RUN-010"),
                 "the acceptance refusal diagnostic must reach the action result");
+            Assert.AreEqual(
+                "Run was refused at acceptance: " +
+                    "OW-RUN-010 acceptance refused by the fixture gate",
+                window.ExecutionStatus, "the window shows the reason");
             Assert.IsNull(window.ExecutionDisplay.RunId,
                 "a refused acceptance attaches no §E8 subscription");
             Assert.IsEmpty(_fixture.Host.Store.List(new RunQuery()).Value!,
@@ -930,7 +1080,9 @@ namespace OpWeave.LegacyEditor.Tests
             bool connect = true,
             double x = 0,
             bool withPathParameter = false,
-            bool withInputBinding = false)
+            bool withInputBinding = false,
+            bool inputRequired = false,
+            bool inputHasDefault = true)
         {
             var operationNode = new NodeData
             {
@@ -972,8 +1124,10 @@ namespace OpWeave.LegacyEditor.Tests
                 data.Inputs = new List<WorkflowInput>
                 {
                     new WorkflowInput(
-                        "seed", "core.String", false,
-                        RunnerHostFixture.Json("\"fallback\"")),
+                        "seed", "core.String", inputRequired,
+                        inputHasDefault
+                            ? RunnerHostFixture.Json("\"fallback\"")
+                            : null),
                 };
                 data.InputBindings = new List<InputBinding>
                 {
@@ -1129,11 +1283,11 @@ namespace OpWeave.LegacyEditor.Tests
 
         private class ImmediateOperation : IOperation
         {
-            internal ImmediateOperation(string id)
+            internal ImmediateOperation(string id, bool seedRequired = false)
             {
                 Descriptor = Op.Define(id, 1)
                     .Summary("Immediate execution fixture.")
-                    .Input("seed", "core.String", required: false)
+                    .Input("seed", "core.String", seedRequired)
                     .Output("done", "core.Bool")
                     .Effects(EffectNames.Read)
                     .Idempotency(Idempotency.Idempotent)
@@ -1142,6 +1296,7 @@ namespace OpWeave.LegacyEditor.Tests
 
             public OperationDescriptor Descriptor { get; }
             internal int ExecuteCalls { get; private set; }
+            internal string? SeenSeed { get; private set; }
 
             public IReadOnlyList<Diagnostic> ValidateStatic(StaticContext ctx) =>
                 Array.Empty<Diagnostic>();
@@ -1154,6 +1309,7 @@ namespace OpWeave.LegacyEditor.Tests
             public StepResult Execute(StepContext ctx)
             {
                 ExecuteCalls++;
+                SeenSeed = ctx.IsPresent("seed") ? ctx.Get<string>("seed") : null;
                 ctx.SetOutput("done", true);
                 return StepResult.Succeeded();
             }

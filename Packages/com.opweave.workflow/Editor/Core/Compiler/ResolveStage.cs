@@ -128,7 +128,8 @@ namespace OpWeave.Core.Compiler
             for (var i = 0; i < sorted.Count; i++)
             {
                 var node = sorted[i].Model;
-                var descriptor = FindDescriptor(node.Operation, node.Version);
+                var descriptor = context.DescriptorFor(
+                    node, FindDescriptor(node.Operation, node.Version));
                 var parameters = (JObject)canonicalNodes[i]!["parameters"]!;
                 var normalized = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
                 foreach (var pair in node.Parameters)

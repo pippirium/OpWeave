@@ -142,7 +142,8 @@ namespace OpWeave.Operations
             {
                 return base.Preflight(ctx);
             }
-            var folders = CheckFolders(ctx, AssetPathPolicy.ReadRoots(_allowedPaths()));
+            var folders = CheckFolders(ctx, AssetPathPolicy.ReadRoots(
+                AssetPathPolicy.PreflightAllowedPaths(ctx, _allowedPaths)));
             return folders.Ok
                 ? base.Preflight(ctx)
                 : new PreflightResult(

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using OpWeave.Core.Model;
 using OpWeave.Core.Operations;
 using OpWeave.Core.Registry;
 using OpWeave.Core.Runtime;
@@ -11,10 +12,12 @@ namespace OpWeave.Core.Compiler
 {
     /// <summary>
     /// The default <see cref="IWorkflowCompiler"/> (SPEC §D1). The pipeline keeps the
-    /// explicit SPEC §N.5.5 item 4 stage boundary — Resolve → Expand (reserved) →
-    /// Validate → Build Plan — where the Validate stage runs the phases in the
-    /// SPEC §D1 item 1 order D2 → D3 → D4 → D5 → D6, with D8 appended only for a
-    /// <see cref="ValidationMode.DryRun"/> request.
+    /// explicit SPEC §N.5.5 item 4 stage boundary — Resolve → Expand → Validate →
+    /// Build Plan — where the Validate stage runs the phases in the SPEC §D1
+    /// item 1 order D2 → D3 → D4 → D5 → D6, with D8 appended only for a
+    /// <see cref="ValidationMode.DryRun"/> request. Expand links the children of
+    /// <c>core.subworkflow</c> nodes into their parent (SPEC §D9) and does
+    /// nothing to a workflow without one.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -39,6 +42,12 @@ namespace OpWeave.Core.Compiler
         private readonly ITypeRegistry? _types;
         private readonly RegistrySnapshot? _snapshot;
         private readonly IPlanProvenance? _provenance;
+        private readonly IChildWorkflowSource? _childWorkflows;
+
+        // Only ResolveSubworkflows(document) uses it. The checks hold for this
+        // compiler's registry alone.
+        private readonly Dictionary<string, (string Json, Result<ChildWorkflow> Child)> _lastChildChecks =
+            new Dictionary<string, (string Json, Result<ChildWorkflow> Child)>(StringComparer.Ordinal);
 
         /// <summary>
         /// The snapshot-free pipeline: real D2 and D5, pending D3–D4, D6 and D8
@@ -137,7 +146,9 @@ namespace OpWeave.Core.Compiler
             IReadOnlyList<string>? allowedPaths = null)
             : this(
                 snapshot,
-                staticContextFactory,
+                staticContextFactory is null
+                    ? null!
+                    : (nodeId, parameters, _) => staticContextFactory(nodeId, parameters),
                 typeProbe,
                 provenance,
                 DryRunEnvironment.ContextFactoryFor(snapshot?.Types),
@@ -163,10 +174,16 @@ namespace OpWeave.Core.Compiler
         /// default to the Core-only configuration: the JSON-level step
         /// context the run loop also falls back to, and no environment
         /// probes — so the gate fails closed and refuses every Dry Run.
+        /// <paramref name="staticContextFactory"/> also receives the node's
+        /// Descriptor: the node ids it sees include those of child workflows and
+        /// linked steps, which the caller's document does not contain.
+        /// <paramref name="childWorkflows"/> reads the children of
+        /// <c>core.subworkflow</c> nodes (SPEC §D9); without it every such
+        /// node is OW-VAL-016.
         /// </summary>
         internal WorkflowCompiler(
             RegistrySnapshot snapshot,
-            Func<string, IReadOnlyDictionary<string, InputValue>, StaticContext> staticContextFactory,
+            Func<string, IReadOnlyDictionary<string, InputValue>, OperationDescriptor, StaticContext> staticContextFactory,
             IStaticTypeProbe typeProbe,
             IPlanProvenance provenance,
             Func<DryRunStepRequest, StepContext>? dryRunContextFactory,
@@ -174,7 +191,8 @@ namespace OpWeave.Core.Compiler
             Func<bool>? dryRunIsMainThread,
             IReadOnlyList<RegistryChange>? changes = null,
             Func<ActorKind, IPermissionPolicy>? policyFor = null,
-            IReadOnlyList<string>? allowedPaths = null)
+            IReadOnlyList<string>? allowedPaths = null,
+            IChildWorkflowSource? childWorkflows = null)
             : this(
                 DefaultPhases(
                     new OperationValidationPhase(
@@ -189,25 +207,13 @@ namespace OpWeave.Core.Compiler
                         typeProbe ?? throw new ArgumentNullException(nameof(typeProbe)),
                         allowedPaths ?? PermissionValidationPhase.DefaultAllowedPaths)),
                 new DryRunValidationPhase(
-                    snapshot, dryRunEditorState, dryRunContextFactory, dryRunIsMainThread),
+                    snapshot, dryRunEditorState, dryRunContextFactory, dryRunIsMainThread,
+                    allowedPaths),
                 snapshot,
                 snapshot.Types,
                 snapshot,
-                provenance ?? throw new ArgumentNullException(nameof(provenance)))
-        {
-        }
-
-        /// <summary>
-        /// The default phase set with the Resolve-stage environment injected: the
-        /// (id, version) → Descriptor lookup and the type registry the codecs
-        /// resolve through (SPEC §D0.2).
-        /// </summary>
-        internal WorkflowCompiler(IOperationSource? operations, ITypeRegistry? types)
-            : this(
-                DefaultPhases(new PendingValidationPhase(ValidationPhaseKind.D3)),
-                new PendingValidationPhase(ValidationPhaseKind.D8),
-                operations,
-                types)
+                provenance ?? throw new ArgumentNullException(nameof(provenance)),
+                childWorkflows)
         {
         }
 
@@ -236,7 +242,8 @@ namespace OpWeave.Core.Compiler
             IOperationSource? operations,
             ITypeRegistry? types,
             RegistrySnapshot? snapshot,
-            IPlanProvenance? provenance)
+            IPlanProvenance? provenance,
+            IChildWorkflowSource? childWorkflows = null)
         {
             if (phases is null)
             {
@@ -256,6 +263,7 @@ namespace OpWeave.Core.Compiler
             _types = types;
             _snapshot = snapshot;
             _provenance = provenance;
+            _childWorkflows = childWorkflows;
         }
 
         /// <summary>Runs the pipeline stages and returns the structured report (SPEC §D1).</summary>
@@ -274,15 +282,44 @@ namespace OpWeave.Core.Compiler
             }
 
             var context = new ValidationContext(request);
+            ResolveSubworkflows(context);
 
-            // SPEC §N.5.5 item 4 stage boundary. Resolve and Build Plan are stubs
-            // until their owning tickets land; Expand is reserved for the future
-            // Blueprint expansion and intentionally a no-op in v1.
             ResolveStage(context);
-            ExpandStage(context);
-            RunValidateStage(context);
-            var plan = context.HasErrors ? null : BuildPlanStage(context);
+            CompiledPlan? plan = null;
+            if (context.Subworkflows.Count == 0)
+            {
+                RunValidateStage(context);
+                if (!context.HasErrors)
+                {
+                    plan = BuildPlanStage(context, linked: null);
+                }
+            }
+            else
+            {
+                RunAuthoredChecks(context);
+                if (!context.HasErrors)
+                {
+                    plan = CompileLinked(context);
+                }
+            }
             return BuildReport(context, plan);
+        }
+
+        // The Expand stage and everything after it for a subworkflow parent that
+        // passed the authored checks. The linked document goes through the same
+        // stages as any other, which also rechecks the values and types that only
+        // meet once parent and child are joined (SPEC §D9 item 8). D2 is left
+        // out: a linked step id is not an authored node id.
+        private CompiledPlan? CompileLinked(ValidationContext parent)
+        {
+            var linked = LinkedWorkflow.Create(parent);
+            var context = linked.Context;
+            ResolveStage(context);
+            RunValidateStage(context, except: ValidationPhaseKind.D2);
+            var plan = context.HasErrors ? null : BuildPlanStage(context, linked);
+            linked.ReportToParent();
+            parent.PlannedChanges.AddRange(context.PlannedChanges);
+            return plan;
         }
 
         private static IReadOnlyList<IValidationPhase> DefaultPhases(
@@ -298,6 +335,58 @@ namespace OpWeave.Core.Compiler
                 d6Phase ?? new PendingValidationPhase(ValidationPhaseKind.D6),
             };
 
+        /// <summary>
+        /// Only the child boundary step of <see cref="Validate"/>, for a surface
+        /// that shows the ports of <paramref name="document"/> (SPEC §D9 item 13).
+        /// Each call reads the saved children again. A child whose text did not
+        /// change since the last call on this compiler is not checked again.
+        /// </summary>
+        internal IReadOnlyDictionary<NodeModel, SubworkflowBoundary> ResolveSubworkflows(
+            WorkflowDocument document)
+        {
+            // The actor decides D6 only, which does not run on a child.
+            var context = new ValidationContext(new ValidationRequest(
+                document, null, ValidationMode.Static, ActorKind.Human));
+            ResolveSubworkflows(context, _lastChildChecks);
+            return context.Subworkflows;
+        }
+
+        // SPEC §D9 item 4: resolves every referenced child before the parent's own
+        // stages run, because the child's ports type the parent's parameters.
+        private void ResolveSubworkflows(
+            ValidationContext context,
+            IDictionary<string, (string Json, Result<ChildWorkflow> Child)>? lastChecks = null)
+        {
+            if (_operations is null || _types is null)
+            {
+                return;
+            }
+            context.Subworkflows = SubworkflowBoundary.ResolveAll(
+                context.Document, _operations, _types,
+                new ChildWorkflowResolver(
+                    _childWorkflows, _types, child => ValidateChild(child, context.Actor),
+                    lastChecks));
+        }
+
+        // SPEC §D9 item 8: a child is checked on its own with its execution
+        // inputs unknown.
+        private ValidationContext ValidateChild(WorkflowDocument child, ActorKind actor)
+        {
+            var context = new ValidationContext(
+                new ValidationRequest(child, null, ValidationMode.Static, actor));
+            ResolveStage(context);
+            RunAuthoredChecks(context);
+            return context;
+        }
+
+        // The D2-D5 rules SPEC §D9 item 8 applies to a parent and each child on
+        // its own; D6 and D8 judge the linked whole.
+        private void RunAuthoredChecks(ValidationContext context)
+        {
+            RunValidateStage(context, except: ValidationPhaseKind.D6);
+            CheckOutputPorts(context);
+        }
+
         // Resolve stage (SPEC §N.5.5 item 4, §D0.2): produces the codec-resolved
         // ResolvedWorkflow and resolved execution inputs used as the planHash
         // input, delivered by T-W1.6-06. Without an injected operation source and
@@ -305,20 +394,20 @@ namespace OpWeave.Core.Compiler
         private void ResolveStage(ValidationContext context) =>
             new ResolveStage(_operations, _types).Run(context);
 
-        // Expand stage (SPEC §N.5.5 item 4): reserved for the future Blueprint
-        // expansion; v1 performs no expansion by contract.
-        private static void ExpandStage(ValidationContext context)
-        {
-        }
-
         // Validate stage (SPEC §D1 item 1-2): the phases run in list order
         // D2 → D3 → D4 → D5 → D6; errors produced by the D2 phase stop the
         // pipeline, later phases keep running on the nodes not excluded by their
         // Error diagnostics, and the D8 preflight is appended only for Dry Run.
-        private void RunValidateStage(ValidationContext context)
+        // A document that skips D6 skips D8 with it.
+        private void RunValidateStage(
+            ValidationContext context, ValidationPhaseKind? except = null)
         {
             foreach (var phase in _phases)
             {
+                if (phase.Kind == except)
+                {
+                    continue;
+                }
                 var errorsBefore = context.ErrorCount;
                 phase.Run(context);
                 if (phase.Kind == ValidationPhaseKind.D2 && context.ErrorCount > errorsBefore)
@@ -326,9 +415,32 @@ namespace OpWeave.Core.Compiler
                     return;
                 }
             }
-            if (context.Mode == ValidationMode.DryRun)
+            if (except != ValidationPhaseKind.D6 && context.Mode == ValidationMode.DryRun)
             {
                 _dryRunPhase?.Run(context);
+            }
+        }
+
+        // The Build Plan stage reports a workflow output naming an unknown port,
+        // but neither a child nor an authored parent reaches that stage, and
+        // linking needs every output to resolve.
+        private static void CheckOutputPorts(ValidationContext context)
+        {
+            var document = context.Document;
+            for (var i = 0; i < document.Outputs.Count; i++)
+            {
+                var from = document.Outputs[i].From;
+                var node = document.Nodes.FirstOrDefault(candidate => candidate.Id == from.Node);
+                if (node is not null &&
+                    context.IsNodeActive(node.Id) &&
+                    context.ArePortsKnown(node) &&
+                    context.OutputTypes is not null &&
+                    context.OutputTypes.TryGetValue(node.Id, out var ports) &&
+                    !ports.ContainsKey(from.Port))
+                {
+                    context.Report(DataBindingValidationPhase.UnknownPort(
+                        node, from.Port, "output", $"$.outputs[{i}].from.port"));
+                }
             }
         }
 
@@ -338,7 +450,7 @@ namespace OpWeave.Core.Compiler
         // input exists — a pipeline without a registry snapshot or the
         // SG-11 provenance source stays inert, matching the stage-boundary
         // convention of the other stages.
-        private CompiledPlan? BuildPlanStage(ValidationContext context)
+        private CompiledPlan? BuildPlanStage(ValidationContext context, LinkedWorkflow? linked)
         {
             if (_snapshot is null || _provenance is null ||
                 context.ResolvedWorkflow is null || context.ExecutionOrder is null ||
@@ -347,7 +459,7 @@ namespace OpWeave.Core.Compiler
             {
                 return null;
             }
-            return new PlanBuilder(_snapshot, _provenance).Build(context);
+            return new PlanBuilder(_snapshot, _provenance).Build(context, linked);
         }
 
         private static ValidationReport BuildReport(ValidationContext context, CompiledPlan? plan)

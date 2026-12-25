@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 
@@ -50,5 +51,55 @@ namespace OpWeave.Core.Compiler
         /// </summary>
         internal IReadOnlyDictionary<string, JsonValue>? ParametersFor(string nodeId) =>
             _parameters.TryGetValue(nodeId, out var parameters) ? parameters : null;
+
+        /// <summary>
+        /// The workflow-input values a Run reads (SPEC §A6): every member of
+        /// <paramref name="executionInputs"/> as supplied — an explicit JSON
+        /// <c>null</c> included — plus the <c>default</c> the canonical
+        /// workflow object <paramref name="workflow"/> declares for each input
+        /// that was not supplied. An input with neither stays absent.
+        /// </summary>
+        internal static JObject EffectiveInputs(JToken? workflow, JToken? executionInputs)
+        {
+            var effective = executionInputs is JObject supplied
+                ? (JObject)supplied.DeepClone()
+                : new JObject();
+            if (workflow is JObject resolved && resolved["inputs"] is JArray declared)
+            {
+                foreach (var token in declared)
+                {
+                    if (token is JObject input &&
+                        input["id"] is JValue { Value: string id } &&
+                        !effective.ContainsKey(id) &&
+                        input.TryGetValue("default", out var value))
+                    {
+                        effective[id] = value.DeepClone();
+                    }
+                }
+            }
+            return effective;
+        }
+
+        /// <summary>
+        /// The Type ID the canonical workflow object <paramref name="workflow"/>
+        /// declares for each input, by input id.
+        /// </summary>
+        internal static IReadOnlyDictionary<string, string> InputTypes(JToken? workflow)
+        {
+            var types = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (workflow is JObject resolved && resolved["inputs"] is JArray declared)
+            {
+                foreach (var token in declared)
+                {
+                    if (token is JObject input &&
+                        input["id"] is JValue { Value: string id } &&
+                        input["type"] is JValue { Value: string type })
+                    {
+                        types[id] = type;
+                    }
+                }
+            }
+            return types;
+        }
     }
 }

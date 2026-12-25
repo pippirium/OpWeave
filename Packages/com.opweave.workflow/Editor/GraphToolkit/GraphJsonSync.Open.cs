@@ -366,6 +366,8 @@ namespace OpWeave.GraphToolkit
                 {
                     IncrementCounter(OpenDialogsShown, pending.Guid);
                 }
+                // The saved children may have changed while the graph was closed.
+                GraphPortRefresh.Run(graph);
                 // The notification hook T-W5.3-08's unsynced-edit warning
                 // implements (SPEC §H7 item 3); unimplemented here, the
                 // declared call compiles away.

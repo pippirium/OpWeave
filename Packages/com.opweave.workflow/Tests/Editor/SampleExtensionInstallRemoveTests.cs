@@ -82,7 +82,6 @@ namespace OpWeave.UnityAdapter.Tests
         private const string OpWeavePackage = "com.opweave.workflow";
 
         private const double WaitTimeoutSec = 240.0;
-        private const double QuietSettleSec = 5.0;
         private const double RunPollDeadlineSec = 120.0;
 
         // The SessionState slots that carry state across a domain
@@ -438,37 +437,6 @@ namespace OpWeave.UnityAdapter.Tests
             while (!request.IsCompleted &&
                    EditorApplication.timeSinceStartup < deadline)
             {
-                yield return null;
-            }
-        }
-
-        // The compile/import quiet window of
-        // PackageResolvedReloadTests: an install's compile may still be
-        // running when its Request completes; wait for a sustained
-        // quiet spell so the pending reload is provably armed before
-        // the sanctioned WaitForDomainReload crossing.
-        private static IEnumerator QuietSettle()
-        {
-            var deadline = EditorApplication.timeSinceStartup + WaitTimeoutSec;
-            var quietAt = -1.0;
-            while (EditorApplication.timeSinceStartup < deadline)
-            {
-                if (EditorApplication.isCompiling ||
-                    EditorApplication.isUpdating)
-                {
-                    quietAt = EditorApplication.timeSinceStartup +
-                        QuietSettleSec;
-                }
-                else if (quietAt >= 0.0 &&
-                         EditorApplication.timeSinceStartup >= quietAt)
-                {
-                    break;
-                }
-                else if (quietAt < 0.0)
-                {
-                    quietAt = EditorApplication.timeSinceStartup +
-                        QuietSettleSec;
-                }
                 yield return null;
             }
         }
@@ -904,10 +872,9 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             // The install's import and compile may finish while the
-            // runner holds the reload lock; the quiet settle leaves the
-            // reload provably armed before the sanctioned crossing.
+            // runner holds the reload lock; the wait below proves the
+            // reload armed before the sanctioned crossing.
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -1092,7 +1059,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -1166,7 +1132,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -1353,7 +1318,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the revision-A install"));
@@ -1428,7 +1392,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add could not switch the Git dependency");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the revision-B switch"));
@@ -1599,7 +1562,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -1833,7 +1795,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Add");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample install"));
@@ -1861,7 +1822,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "Client.Remove");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample removal"));
@@ -2002,7 +1962,6 @@ namespace OpWeave.UnityAdapter.Tests
                 "the sample package never re-registered with UPM");
 
             AssetDatabase.Refresh();
-            yield return QuietSettle();
             yield return WaitForReloadPending();
             Assert.That(ReloadPending(), Is.True,
                 ReloadTimeoutMessage("the sample re-install"));

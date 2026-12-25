@@ -104,55 +104,6 @@ namespace OpWeave.Testing
             return Result<Dictionary<string, InputValue>>.Success(map);
         }
 
-        /// <summary>
-        /// The inputs in their JSON form — what SPEC §M.6 item 2 feeds the
-        /// input-side Codec check with, where a value that is not a
-        /// <see cref="JsonValue"/> already is the question the contract asks.
-        /// A <see cref="UnityEngine.Object"/> becomes its generic
-        /// <c>unity.ObjectRef</c> and any other form Newtonsoft's default
-        /// object contract, so the Codec — never the harness — decides whether
-        /// that shape is the Type ID's.
-        /// </summary>
-        internal static IReadOnlyDictionary<string, JsonValue> ToJsonInputs(object? inputs)
-        {
-            var result = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
-            var bag = PropertyBag(inputs);
-            var names = new List<string>(bag.Keys);
-            names.Sort(StringComparer.Ordinal);
-            foreach (var name in names)
-            {
-                var value = bag[name];
-                if (value is JsonValue json)
-                {
-                    result[name] = json;
-                }
-                else if (value is JToken token)
-                {
-                    result[name] = JsonValue.From(token);
-                }
-                else if (value is null)
-                {
-                    result[name] = JsonValue.From(JValue.CreateNull());
-                }
-                else if (value is UnityEngine.Object unityObject)
-                {
-                    result[name] = new RefResolver().ToRef(unityObject, "unity.ObjectRef");
-                }
-                else if (value is Scene scene)
-                {
-                    result[name] = SceneRefOf(scene);
-                }
-                else
-                {
-                    var raw = RawValue(value);
-                    result[name] = raw is not null
-                        ? JsonValue.From(raw)
-                        : JsonValue.From(JToken.FromObject(value));
-                }
-            }
-            return result;
-        }
-
         /// <summary>Declared input port name → Type ID.</summary>
         internal static IReadOnlyDictionary<string, string> InputTypes(
             OperationDescriptor descriptor)

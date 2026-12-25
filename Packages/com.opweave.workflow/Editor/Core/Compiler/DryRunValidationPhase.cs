@@ -26,9 +26,10 @@ namespace OpWeave.Core.Compiler
     /// as a pending value carrying its producing node id
     /// (<see cref="StepContext.IsPending"/>, SPEC §D8 item 1). Constants and
     /// Descriptor defaults supply their recorded (codec-resolved) value, a
-    /// workflow-input binding reads the request's resolved execution inputs,
-    /// and an unsupplied port stays <see cref="InputValue.Missing"/> — never
-    /// a JSON <c>null</c> (SPEC §A0.1).
+    /// workflow-input binding reads the request's resolved execution inputs
+    /// or, for an input that was not supplied, its declared default (SPEC
+    /// §A6), and an unsupplied port stays <see cref="InputValue.Missing"/> —
+    /// never a JSON <c>null</c> (SPEC §A0.1).
     /// </para>
     /// <para>
     /// Every returned diagnostic crosses into the report through
@@ -56,6 +57,7 @@ namespace OpWeave.Core.Compiler
         private readonly IEditorState? _editorState;
         private readonly Func<bool>? _isMainThread;
         private readonly Func<DryRunStepRequest, StepContext> _contextFactory;
+        private readonly IReadOnlyList<string> _allowedPaths;
 
         /// <summary>
         /// Binds the phase to the registry the Resolve/D3 phases resolved
@@ -68,18 +70,22 @@ namespace OpWeave.Core.Compiler
         /// <paramref name="isMainThread"/> its main-thread gate; the
         /// UnityAdapter binds both to the live Editor. A phase without
         /// them refuses every Dry Run (fail closed, OW-RUN-001).
+        /// <paramref name="allowedPaths"/> is the settings list each step's
+        /// context carries; null selects the §H4 default, like D6.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="snapshot"/> is null.</exception>
         internal DryRunValidationPhase(
             RegistrySnapshot snapshot,
             IEditorState? editorState = null,
             Func<DryRunStepRequest, StepContext>? contextFactory = null,
-            Func<bool>? isMainThread = null)
+            Func<bool>? isMainThread = null,
+            IReadOnlyList<string>? allowedPaths = null)
         {
             _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
             _editorState = editorState;
             _isMainThread = isMainThread;
             _contextFactory = contextFactory ?? CreateJsonContext;
+            _allowedPaths = allowedPaths ?? PermissionValidationPhase.DefaultAllowedPaths;
         }
 
         public ValidationPhaseKind Kind => ValidationPhaseKind.D8;
@@ -99,6 +105,7 @@ namespace OpWeave.Core.Compiler
                 return;
             }
 
+            var preceding = new List<DryRunStepRequest>();
             var order = context.ExecutionOrder;
             if (order is null)
             {
@@ -107,7 +114,12 @@ namespace OpWeave.Core.Compiler
                 return;
             }
 
-            var supplied = (context.ResolvedInputs ?? context.Inputs)?.ToToken() as JObject;
+            // A failed Resolve stage published no converted values; the
+            // written ones stand in so the remaining nodes still preflight.
+            var supplied = ResolvedWorkflow.EffectiveInputs(
+                context.ResolvedWorkflow?.ToToken() ??
+                    CanonicalWorkflow.From(context.Document).ToToken(),
+                (context.ResolvedInputs ?? context.Inputs)?.ToToken());
             for (var index = 0; index < order.Count; index++)
             {
                 var node = order[index];
@@ -115,12 +127,13 @@ namespace OpWeave.Core.Compiler
                 {
                     continue;
                 }
-                PreflightNode(context, node, index, supplied);
+                PreflightNode(context, node, index, supplied, preceding);
             }
         }
 
         private void PreflightNode(
-            ValidationContext context, NodeModel node, int index, JObject? supplied)
+            ValidationContext context, NodeModel node, int index, JObject? supplied,
+            List<DryRunStepRequest> preceding)
         {
             // A node the D3 phase could not resolve is already excluded by its
             // Error diagnostic; the defensive null checks keep a still-active
@@ -181,7 +194,7 @@ namespace OpWeave.Core.Compiler
             PreflightResult? preflight;
             try
             {
-                stepContext = _contextFactory(new DryRunStepRequest(
+                var request = new DryRunStepRequest(
                     index,
                     node.Id,
                     node.Operation,
@@ -195,7 +208,11 @@ namespace OpWeave.Core.Compiler
                         context.OutputTypes.TryGetValue(node.Id, out var outputTypes)
                             ? outputTypes
                             : null),
-                    ReadOnlyCollections.CopyMap(pending)));
+                    ReadOnlyCollections.CopyMap(pending),
+                    _allowedPaths,
+                    ReadOnlyCollections.CopyList(preceding));
+                preceding.Add(request);
+                stepContext = _contextFactory(request);
                 preflight = operation.Preflight(stepContext);
             }
             catch (StepContextException failure)
